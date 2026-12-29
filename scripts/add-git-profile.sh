@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+
 # Determine destination path (PRoot Ubuntu vs Native Termux)
 if [ -n "$PREFIX" ] && [ -d "$PREFIX/bin" ]; then
     TARGET_BIN="$PREFIX/bin/add-git-profile"
