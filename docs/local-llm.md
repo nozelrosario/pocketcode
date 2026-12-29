@@ -1,0 +1,137 @@
+# Local LLM Server (`llama-termux.sh`)
+
+When you're offline on a flight, on spotty mobile data, or hitting a cloud API outage, PocketCode can run **`llama.cpp` (`llama-server`) in router mode** right inside native Termux (`aarch64`). Everything—models, cache, OpenCL libs, logs, PID state, and configs—stays isolated inside `$LLAMA_WORKDIR` (default: `~/llama-local`).
+
+---
+
+## Directory Layout
+
+```text
+$LLAMA_WORKDIR/                 # Default: ~/llama-local
+├── bin/llama-termux.sh         # Deployed copy invoked by global `llm-server`
+├── models/                     # Downloaded .gguf files served via --models-dir
+├── cache/                      # Exported as LLAMA_CACHE on every invocation
+├── lib/                        # Isolated copies of /vendor/lib64/libOpenCL*.so (OpenCL mode)
+├── logs/llama-server.log       # Router & child model output
+├── run/
+│   ├── router.pid              # Active router PID
+│   └── router.env              # Active runtime config (written with umask 077, chmod 600)
+└── config/
+    ├── profiles/               # Saved custom profiles (*.ini)
+    ├── models.ini.example      # Example presets (starts with [*], no version = 1)
+    ├── models.ini              # Optional active presets (--models-preset when non-empty)
+    ├── hf_token                # Optional saved HF read-only token (chmod 600)
+    └── pi-models-snippet.json  # Auto-generated Pi Coding Agent provider snippet
+```
+
+---
+
+## Quick Start
+
+> **Important:** Run `llama-termux.sh` in **native Termux**, not inside PRoot Ubuntu, so it can install Termux's `llama-cpp` packages, access Vulkan/OpenCL GPU loaders, and manage `termux-wake-lock`.
+
+```bash
+# Via PocketCode bootstrapper (interactive wizard with no extra args)
+bash bootstrap.sh llm
+
+# Guided setup, install global `llm-server` CLI, pull default model, start router
+bash bootstrap.sh llm up    # add -y for non-interactive defaults
+
+# After setup, call `llm-server` directly from anywhere in Termux:
+llm-server pull --repo unsloth/Qwen3-4B-GGUF --quant Q4_K_M
+llm-server models
+llm-server load qwen3
+llm-server bench --mode quick
+llm-server test-tools
+```
+
+---
+
+## Commands
+
+| Command | Description |
+| :--- | :--- |
+| `wizard` *(or no args)* | Launches the interactive mobile-friendly wizard menu. |
+| `up [--repo ...] [--profile <name>]` | Runs guided setup (skip prompts with `-y`), ensures a model exists (defaults to `unsloth/gemma-4-E2B-it-GGUF` `Q4_0` only when `models/` is empty), optionally applies a profile, starts the router, and updates `pi-models-snippet.json`. |
+| `setup [--backend auto\|vulkan\|opencl\|cpu]` | Configures `$LLAMA_WORKDIR`, backend, and optional `HF_TOKEN`; installs Termux packages (`llama-cpp`, `curl`, `jq`, plus `llama-cpp-backend-vulkan`, `vulkan-loader-android`, `llama-cpp-backend-opencl`, and `opencl-vendor-driver` for `auto`); probes Vulkan → OpenCL GPU visibility. |
+| `pull \| download [--repo <repo>]` | Zero-Python resumable Hugging Face GGUF downloader via `curl` + `jq` (`--file <exact.gguf>` or `--quant <quant>`, defaults to `Q4_0`). Prompts for a read-only `HF_TOKEN` on `401`/`403`/`404` or failure, and reloads the live router (`GET /models?reload=1`). |
+| `models \| list` | Shows Model ID, live status (`loaded`, `loading`, `unloaded`, `stopped`), and disk size. |
+| `load \| use \| switch [<id>] [--profile <name>]` | Pre-loads/switches a model via `POST /models/load`. Optionally applies a built-in/custom profile to `[<id>]` in `models.ini` and reloads cleanly. |
+| `unload [<id> \| --all]` | Unloads one model or all loaded models via `POST /models/unload` to free RAM immediately. |
+| `remove \| rm <id> [-y\|--yes]` | Unloads if loaded, confirms deletion, deletes the `.gguf`, reloads router, and refreshes Pi snippet. |
+| `rescan` | Calls `GET /models?reload=1` and regenerates `pi-models-snippet.json`. |
+| `start \| stop [--release-wake-lock] \| restart \| status \| logs \| url` | Lifecycle management. `stop` preserves Termux's wake-lock for other active tabs unless `--release-wake-lock` is passed; `url` prints `http://<host>:<port>/v1`. |
+| `stats \| monitor \| top [--watch\|-w]` | Live CPU%, RSS RAM, device memory, loaded model, context/KV cache usage, slot activity, and token totals + tok/s (`--interval <sec>`, default `2`). |
+| `test-tools [<id>]` | Sends a dummy OpenAI `tools` request to `/v1/chat/completions` and verifies HTTP `200`. |
+| `bench \| benchmark [--model <id>] [--mode quick\|deep]` | Runs `llama-bench -o json` across CPU, Vulkan (`ub=128` default / `no-idot` / `no-f16`), and OpenCL (`--mode deep` also sweeps `-ngl 16`, `no-cm`, `-fa off`, and KV `q8_0`); smoke-tests winners with real chat/tool calling; saves JSON report in `logs/`; offers to save/update/apply a profile. |
+| `devices \| --list-devices` | Lists detected Vulkan/OpenCL GPU devices via `llama-server --list-devices`. |
+| `presets-init [--profile <name>] [-y\|--yes]` | Generates `config/models.ini` from downloaded `.gguf` files starting directly with `[*]` (defaults to `mobile-balanced`). |
+| `profile [list\|show\|create\|apply\|delete]` | Manages built-in (`mobile-balanced`, `mobile-coding`, `fast-chat`, `deep-thinking`) and custom profiles in `config/profiles/*.ini`. |
+| `sync-pi [--pi-target ...]` | Auto-detects `pi` (Native Termux and/or PRoot Ubuntu) and merges `pi-models-snippet.json` (`llama-local`) into `models.json`. Remembered targets auto-sync on future `pull`/`up`/`remove`/`rescan`. |
+| `install-cli [-y\|--yes]` / `uninstall-cli [-y\|--yes]` | Installs or removes `$PREFIX/bin/llm-server` → `$LLAMA_WORKDIR/bin/llama-termux.sh`. |
+
+---
+
+## Key Options & Environment Variables
+
+| Flag | Env Override | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--host` / `--port` | `LLAMA_HOST` / `LLAMA_PORT` | `127.0.0.1` / `8080` | Bind address and listen port |
+| `--ctx` | `LLAMA_CTX` | `16384` | Context length (`-c`, pinned to avoid `--fit` OOM) |
+| `--threads` | `LLAMA_THREADS` | `4` | CPU threads (`-t`) |
+| `--models-max` | `LLAMA_MODELS_MAX` | `1` | Max concurrent loaded models (LRU eviction) |
+| `--backend` | `LLAMA_BACKEND` | `auto` | `auto` (`vulkan` → `opencl` → `cpu`), `vulkan`, `opencl`, or `cpu` |
+| `--gpu-layers, -ngl` | `LLAMA_GPU_LAYERS` | *(auto)* | Offloaded layers: `auto`, `all`, `0`, or `<N>` |
+| `--vk-disable-coopmat` | `LLAMA_VK_DISABLE_COOPMAT` | `0` | Export `GGML_VK_DISABLE_COOPMAT=1` (`--no-vk-disable-coopmat` resets) |
+| `--vk-disable-int-dot` | `LLAMA_VK_DISABLE_INT_DOT` | `0` | Export `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1` (`--no-vk-disable-int-dot` resets) |
+| `--vk-disable-f16` | `LLAMA_VK_DISABLE_F16` | `0` | Export `GGML_VK_DISABLE_F16=1` (`--no-vk-disable-f16` resets) |
+| `--profile <name>` | `LLAMA_PROFILE` | — | Apply a built-in or custom profile |
+| `--flash-attn, -fa <mode>` | `LLAMA_FLASH_ATTN` | — | `auto`, `on`, or `off` |
+| `--batch-size, -b` / `--ubatch-size, -ub` | `LLAMA_BATCH_SIZE` / `LLAMA_UBATCH_SIZE` | — | Logical batch and physical micro-batch sizes |
+| `--cache-type-k` / `--cache-type-v` | `LLAMA_CACHE_TYPE_K` / `LLAMA_CACHE_TYPE_V` | — | KV cache types (OpenCL enforces `f16`; `cpu`/`vulkan` allow `q8_0`, etc.) |
+| `--reasoning-budget` / `--reasoning-format` | `LLAMA_REASONING_BUDGET` / `LLAMA_REASONING_FORMAT` | — | Thinking budget (`-1`, `0`, `N>0`) and parser (`auto`, `none`, `deepseek`, `deepseek-legacy`) |
+| `--reasoning-preserve` / `--no-reasoning-preserve` | `LLAMA_REASONING_PRESERVE` | — | Keep (`1`) or strip (`0`) prior thinking traces |
+| `--temp`, `--top-p`, `--min-p`, `--top-k`, `--repeat-penalty` | `LLAMA_TEMP`, etc. | — | Sampling controls |
+| `--sleep-idle-seconds <n>` | `LLAMA_SLEEP_IDLE_SECONDS` | — | Auto-unload idle model after `<n>` seconds (`-1` = off) |
+| `--api-key <key>` | `LLAMA_API_KEY` | — | Protect router HTTP endpoints with Bearer auth |
+| `--extra-args "<flags>"` | `LLAMA_EXTRA_ARGS` | — | Extra raw flags passed to `llama-server` |
+| `--no-autoload` / `--no-metrics` | `LLAMA_NO_AUTOLOAD` / `LLAMA_NO_METRICS` | `0` | Manual model loading / disable `/metrics` |
+| `--foreground` | `LLAMA_FOREGROUND` | `0` | Attach router to terminal |
+| `--hf-token-file <path>` | `HF_TOKEN` / `HF_ENDPOINT` | `$LLAMA_WORKDIR/config/hf_token` | Hugging Face auth and endpoint override |
+| `-y, --yes` | — | `0` | Skip interactive prompts |
+| — | `LLAMA_WORKDIR` | `$HOME/llama-local` | Isolated root directory |
+
+---
+
+## Profiles & Wizard Profile Composer
+
+Run `llm-server profile create` (or wizard option `11`) to build reusable profiles across 5 mobile-wrapped sections: **Context & Batching**, **Reasoning / Thinking**, **Sampling & Style**, **Memory & Lifecycle**, and **Backend & GPU**.
+
+- **Built-in profiles:** `mobile-balanced` *(default)*, `mobile-coding`, `fast-chat`, `deep-thinking`.
+- **Router-wide backend keys:** `backend`, `gpu-layers`, `vk-disable-coopmat`, `vk-disable-int-dot`, and `vk-disable-f16` are saved in `config/profiles/*.ini` and emitted only as comments (`# @backend:`, etc.) in `config/models.ini`. Applying a profile that changes them cleanly restarts the router.
+- **OpenCL KV safety:** When OpenCL is active, `cache-type-k` and `cache-type-v` are automatically enforced to `f16`.
+
+---
+
+## Reference Device Benchmarks
+
+Measured on a real unrooted Android device using `llm-server bench` (`p=128 n=32`, warmed up). **Help grow this table!** Run `llm-server bench` on your phone and submit a [Device Benchmark report](../.github/ISSUE_TEMPLATE/device_benchmark.md) or PR.
+
+| Device / SoC | GPU / Driver | Android | Model | CPU (`pp` / `tg`) | Best Vulkan (`pp` / `tg`) | Winning Flags & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| SM8845 | Adreno (TM) 829 (Vulkan `1.4.295`, 15.35 GiB visible) | Android 17 | `Qwen3.5-4B-Q4_0` | `26.2` / `10.4` t/s | `24.5` / `12.5` t/s *(+20% decode)* | `--vk-disable-f16 -ub 128 -fa off` |
+| SM8845 | Adreno (TM) 829 (Vulkan `1.4.295`, 15.35 GiB visible) | Android 17 | `gemma-4-E2B-it-Q4_0` | `70.5` / `14.7` t/s | `59.9` / `16.5` t/s *(or default `ub=128`: `50.9` / `16.9`, +15% decode)* | `--vk-disable-int-dot -ub 128 -fa on` *(avoid `--vk-disable-f16` on Gemma 4 on this driver)* |
+
+### Android / Adreno Driver Notes
+
+- **Vulkan (`vulkan-loader-android` + `llama-cpp-backend-vulkan`)** uses `/system/lib64/libvulkan.so` and Android's `sphal` linker namespace—no root needed, no `/vendor/lib64/*.so` copying.
+- **Watchdog resets (`ErrorDeviceLost`):** Default `ubatch-size=512` can trip Adreno's `kgsl` watchdog on long submits. Prefer `--ubatch-size 128 --batch-size 256` (applied automatically by `bench`).
+- **OpenCL (`opencl-vendor-driver`)** may print `ggml_opencl: platform IDs not available.` on Android 17 because Bionic blocks `dlopen` of `/vendor/lib64/libOpenCL_adreno.so` from the default namespace.
+- **Package conflict:** Do **not** install `vulkan-loader-generic` or `mesa-vulkan-icd-freedreno` alongside `vulkan-loader-android`.
+
+---
+
+## Using with Pi Coding Agent
+
+1. **Native router flow:** Inside Pi, run `/login llama.cpp`, enter `http://127.0.0.1:8080`, and switch models with `/llama` and `/model`.
+2. **Auto-synced custom provider:** Run `llm-server sync-pi` (or `bash bootstrap.sh llm sync-pi`) to auto-detect whether `pi` lives in Native Termux or PRoot Ubuntu and merge `pi-models-snippet.json` (`llama-local`) into `models.json`. Remembered targets auto-update on future `pull`/`up`/`remove`/`rescan` runs.

@@ -1,0 +1,24 @@
+# Secrets & local auth/runtime configs
+hf_token
+router.env
+auth.json
+models.json
+*.env
+.env.*
+id_ed25519*
+id_rsa*
+*.pem
+*.key
+
+# Local models & caches
+*.gguf
+*.bin
+llama-local/
+
+# Logs & temporary files
+*.log
+*.tmp
+*.tmp.*
+*.bak
+.DS_Store
+Thumbs.db

@@ -1,0 +1,32 @@
+name: Shell Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Syntax & ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bash syntax check
+        run: bash -n bootstrap.sh scripts/*.sh
+
+      - name: Verify executable script consistency
+        run: |
+          grep -q 'TARGET_DIR="\${1:-/sdcard/Projects}"' scripts/dev-start.sh
+          grep -q 'scripts/dev-start.sh' scripts/setup-dev.sh
+
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Run ShellCheck (errors)
+        run: shellcheck --severity=error bootstrap.sh scripts/*.sh
