@@ -53,16 +53,22 @@ flowchart TB
 
 > **Before you start:** Install **Termux** from [F-Droid](https://f-droid.org/packages/com.termux/) or [GitHub Releases](https://github.com/termux/termux-app/releases)—avoid the outdated Google Play Store build.
 
+**Option 1 — `curl` + `tar` (recommended on fresh Termux, no Git required):**
+
 ```bash
-pkg install git -y
-mkdir -p ~/storage/shared/Projects
-cd ~/storage/shared/Projects
-git clone https://github.com/nozelrosario/pocketcode.git
-cd pocketcode
+termux-setup-storage
+# Grant the Android storage permission popup before running the next line
+mkdir -p ~/storage/shared/Projects/pocketcode
+cd ~/storage/shared/Projects/pocketcode
+curl -fsSL https://github.com/nozelrosario/pocketcode/archive/refs/heads/main.tar.gz \
+  | tar -xz --no-same-owner --no-same-permissions --strip-components=1
 bash bootstrap.sh
 ```
 
-> On Android `/sdcard`, the filesystem is mounted `noexec`, so invoke scripts with `bash bootstrap.sh ...` (or `bash scripts/<name>.sh`).
+> On Android `/sdcard`, the filesystem is mounted `noexec`, so invoke scripts with `bash bootstrap.sh ...` (or `bash scripts/<name>.sh`). Piping `curl` to `tar` only extracts files—nothing runs until you execute `bash bootstrap.sh`.
+
+- **Prefer ZIP?** Use **Code → Download ZIP** on GitHub or extract via `curl` + `unzip` — see [Getting Started](docs/getting-started.md#step-1-download-pocketcode).
+- **Already have Git?** Run `git clone https://github.com/nozelrosario/pocketcode.git` inside `~/storage/shared/Projects` so you can pull updates with `git pull`.
 
 Or jump straight to any module:
 

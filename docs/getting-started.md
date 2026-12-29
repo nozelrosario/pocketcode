@@ -13,13 +13,47 @@ This guide takes you from a fresh Android phone to a working coding workspace wi
 
 ---
 
-## Step 1: Clone PocketCode
+## Step 1: Download PocketCode
 
-Open Termux and clone the repository into Android's shared Projects folder so both Termux and PRoot Ubuntu (and Acode) can see the same files:
+Put PocketCode in Android's shared `Projects` folder so Termux, PRoot Ubuntu, and Acode can all access the same directory. First grant storage access (accept the Android permission popup before creating the folder):
 
 ```bash
-pkg install git -y
 termux-setup-storage
+```
+
+### Option A: `curl` + `tar` *(Recommended — no Git or extra installs needed)*
+
+Base Termux already ships with `curl`, `tar`, and `gzip`, so this works cleanly on a brand-new install:
+
+```bash
+mkdir -p ~/storage/shared/Projects/pocketcode
+cd ~/storage/shared/Projects/pocketcode
+curl -fsSL https://github.com/nozelrosario/pocketcode/archive/refs/heads/main.tar.gz \
+  | tar -xz --no-same-owner --no-same-permissions --strip-components=1
+```
+
+> `--no-same-owner --no-same-permissions` avoids ownership/mode warnings on Android `/sdcard` (FUSE), and `--strip-components=1` extracts directly into `pocketcode/`. Unlike `curl | bash`, piping to `tar` only extracts files—nothing executes until you run `bash bootstrap.sh`.
+
+### Option B: Download ZIP *(Browser or `curl` + `unzip`)*
+
+You can tap **Code → Download ZIP** on GitHub in your browser, or download and extract from Termux (install `unzip` only if missing):
+
+```bash
+pkg install unzip -y
+mkdir -p ~/storage/shared/Projects
+cd ~/storage/shared/Projects
+curl -fsSL https://github.com/nozelrosario/pocketcode/archive/refs/heads/main.zip -o pocketcode.zip
+unzip -o pocketcode.zip
+rm pocketcode.zip
+mv pocketcode-main pocketcode
+cd pocketcode
+```
+
+### Option C: `git clone` *(If you already have Git installed)*
+
+If Git is already set up on your phone, cloning makes future updates via `git pull` straightforward:
+
+```bash
 mkdir -p ~/storage/shared/Projects
 cd ~/storage/shared/Projects
 git clone https://github.com/nozelrosario/pocketcode.git
