@@ -4131,13 +4131,11 @@ resolve_available_mmproj_for_model() {
         fi
     done
 
-    for cand in "$base_stem"; do
-        p="${MMPROJ_DIR}/${cand}-mmproj.gguf"
-        if [[ -f "$p" ]]; then
-            printf 'saved\t%s\n' "$p"
-            return 0
-        fi
-    done
+    p="${MMPROJ_DIR}/${base_stem}-mmproj.gguf"
+    if [[ -f "$p" ]]; then
+        printf 'saved\t%s\n' "$p"
+        return 0
+    fi
 
     return 1
 }
