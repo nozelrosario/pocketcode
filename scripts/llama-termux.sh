@@ -226,6 +226,7 @@ set_workdir_paths() {
 
     MODELS_DIR="$LLAMA_WORKDIR/models"
     CACHE_DIR="$LLAMA_WORKDIR/cache"
+    MMPROJ_DIR="$LLAMA_WORKDIR/mmproj"
     LIB_DIR="$LLAMA_WORKDIR/lib"
     LOGS_DIR="$LLAMA_WORKDIR/logs"
     RUN_DIR="$LLAMA_WORKDIR/run"
@@ -361,6 +362,8 @@ SUB_REPO=""
 SUB_FILE=""
 SUB_QUANT=""
 SUB_NAME=""
+SUB_MMPROJ_MODE=""
+SUB_MMPROJ_FILE=""
 SUB_UNLOAD_ALL="0"
 SUB_RELEASE_WAKELOCK="0"
 SUB_SYNC_PI="0"
@@ -455,6 +458,7 @@ PKG_UPDATED="0"
 TAIL_PID=""
 LLAMA_CHILD_PID=""
 SELECTED_HF_PATH=""
+LAST_HF_TREE_JSON=""
 SETUP_WIZARD_RAN="0"
 DETECTED_VULKAN_DEV=""
 DETECTED_OPENCL_DEV=""
@@ -480,9 +484,9 @@ ${BOLD}COMMANDS:${NC}
   setup [--backend auto|vulkan|opencl|cpu]
       Guided setup (or non-interactive with -y): installs Termux dependencies
       (llama-cpp, curl, jq, Vulkan + OpenCL packages in auto mode) and initializes \$LLAMA_WORKDIR.
-  pull | download [--repo <hf-repo>] [--file <exact.gguf> | --quant <Q4_0>] [--name <target.gguf>]
-      Download a GGUF model via curl+jq into \$LLAMA_WORKDIR/models/. Prompts for an
-      HF read-only token if a gated/restricted download is rejected. Reloads live router.
+  pull | download [--repo <hf-repo>] [--file <exact.gguf> | --quant <Q4_0>] [--name <target.gguf>] [--mmproj | --no-mmproj] [--mmproj-file <file>]
+      Download a GGUF model via curl+jq into \$LLAMA_WORKDIR/models/. Detects vision projectors
+      (mmproj-*.gguf), prompts interactively (or auto-downloads with --mmproj), and links in models.ini.
   models | list
       List discovered models with live status (loaded/loading/unloaded) and disk size.
   load | use | switch [<model-id>]
@@ -515,6 +519,9 @@ ${BOLD}COMMANDS:${NC}
   profile | profiles [list|show|create|apply|delete] ...
       Compose, clone, inspect, and apply reusable inference/sampling/reasoning profiles
       (built-in: mobile-balanced [default], mobile-coding, fast-chat, deep-thinking).
+  vision [status|enable|disable] [<model-id>] [--repo <hf-repo>] [--mmproj-file <file>] [-y|--yes]
+      Inspect, enable (download & link mmproj projector in \$LLAMA_WORKDIR/mmproj/), or
+      disable vision/image-upload support for downloaded models.
   sync-pi [--pi-target auto|termux|proot|all] [-y|--yes]
       Auto-detect Pi installation (Native Termux and/or PRoot Ubuntu) and merge
       pi-models-snippet.json into models.json. Synced targets auto-update on future pulls.
@@ -547,6 +554,9 @@ ${BOLD}GLOBAL OPTIONS (env overrides in parentheses):${NC}
   --pi-target <target>   auto | termux | proot | all (LLAMA_PI_TARGET, default: ${DEFAULT_PI_TARGET})
   --sync-pi              Sync updated models to Pi models.json after up/pull/rescan/remove
   --hf-token-file <path> Read Hugging Face token from file (default: \$LLAMA_WORKDIR/config/hf_token)
+  --mmproj               Auto-download & link vision projector during pull
+  --no-mmproj            Skip vision projector prompt/download during pull
+  --mmproj-file <file>   Specific mmproj-*.gguf file to download during pull/vision enable
   -y, --yes              Skip interactive wizard/confirmation prompts
 
 ${BOLD}ADVANCED SERVER & PROFILE OPTIONS (env overrides in parentheses):${NC}
@@ -1129,6 +1139,19 @@ parse_cli_args() {
             --name=*)
                 SUB_NAME="${1#*=}"; shift
                 ;;
+            --mmproj)
+                SUB_MMPROJ_MODE="yes"; shift
+                ;;
+            --no-mmproj)
+                SUB_MMPROJ_MODE="no"; shift
+                ;;
+            --mmproj-file)
+                [[ $# -ge 2 ]] || { log_error "Missing value for --mmproj-file"; exit 1; }
+                SUB_MMPROJ_FILE="$2"; SUB_MMPROJ_MODE="yes"; shift 2
+                ;;
+            --mmproj-file=*)
+                SUB_MMPROJ_FILE="${1#*=}"; SUB_MMPROJ_MODE="yes"; shift
+                ;;
             --all)
                 SUB_UNLOAD_ALL="1"; shift
                 ;;
@@ -1449,7 +1472,7 @@ verify_termux_platform() {
 }
 
 init_workdir() {
-    mkdir -p "$MODELS_DIR" "$CACHE_DIR" "$LIB_DIR" "$LOGS_DIR" "$RUN_DIR" "$CONFIG_DIR" "$PROFILES_DIR" "$BIN_DIR"
+    mkdir -p "$MODELS_DIR" "$CACHE_DIR" "$MMPROJ_DIR" "$LIB_DIR" "$LOGS_DIR" "$RUN_DIR" "$CONFIG_DIR" "$PROFILES_DIR" "$BIN_DIR"
 }
 
 write_example_models_ini() {
@@ -2311,13 +2334,10 @@ hf_curl_auth_args() {
     fi
 }
 
-select_hf_file_from_tree() {
+fetch_hf_tree_json() {
     local repo="$1"
-    local quant="$2"
     local api_url="${HF_ENDPOINT}/api/models/${repo}/tree/main?recursive=true"
-    local tree_json=""
-
-    SELECTED_HF_PATH=""
+    LAST_HF_TREE_JSON=""
 
     while true; do
         local auth_args=()
@@ -2332,16 +2352,16 @@ select_hf_file_from_tree() {
 
         if (( curl_rc == 0 )); then
             http_code="${resp##*$'\n'}"
-            tree_json="${resp%$'\n'*}"
+            LAST_HF_TREE_JSON="${resp%$'\n'*}"
         fi
 
         if (( curl_rc == 0 )) && [[ "$http_code" == "200" ]]; then
-            break
+            return 0
         fi
 
         local hf_err=""
-        if [[ -n "$tree_json" ]] && command -v jq >/dev/null 2>&1; then
-            hf_err="$(jq -r '.error // ""' 2>/dev/null <<<"$tree_json" || true)"
+        if [[ -n "$LAST_HF_TREE_JSON" ]] && command -v jq >/dev/null 2>&1; then
+            hf_err="$(jq -r '.error // ""' 2>/dev/null <<<"$LAST_HF_TREE_JSON" || true)"
         fi
 
         if prompt_hf_token_for_retry "$repo" "$http_code" "$curl_rc" "$hf_err"; then
@@ -2349,8 +2369,17 @@ select_hf_file_from_tree() {
         fi
 
         log_error "Failed to query Hugging Face API: $api_url"
-        exit 1
+        return 1
     done
+}
+
+select_hf_file_from_tree() {
+    local repo="$1"
+    local quant="$2"
+    SELECTED_HF_PATH=""
+
+    fetch_hf_tree_json "$repo" || exit 1
+    local tree_json="$LAST_HF_TREE_JSON"
 
     local allow_mmproj="0"
     if [[ "${quant,,}" == *"mmproj"* ]]; then
@@ -2449,45 +2478,21 @@ select_hf_file_from_tree() {
     done
 }
 
-download_hf_model() {
+download_hf_file_to() {
     local repo="$1"
-    local exact_file="$2"
-    local quant="$3"
-    local custom_name="$4"
+    local selected_path="$2"
+    local target_path="$3"
+    local label="${4:-file}"
 
-    if [[ -z "$repo" ]] || [[ "$repo" != */* ]]; then
-        log_error "Invalid or missing --repo '$repo' (expected '<owner>/<repo>')."
-        exit 1
-    fi
-
-    load_hf_token
-
-    local selected_path=""
-    if [[ -n "$exact_file" ]]; then
-        selected_path="$exact_file"
-    else
-        select_hf_file_from_tree "$repo" "${quant:-$DEFAULT_HF_QUANT}"
-        selected_path="$SELECTED_HF_PATH"
-    fi
-
-    local target_name="${custom_name:-$(basename "$selected_path")}"
-    if [[ "$target_name" == *"/"* ]] || [[ "$target_name" == *".."* ]]; then
-        log_error "Invalid --name '$target_name': must be a plain filename inside $MODELS_DIR."
-        exit 1
-    fi
-    if [[ "$target_name" != *.gguf ]]; then
-        target_name="${target_name}.gguf"
-    fi
-
-    local target_path="$MODELS_DIR/$target_name"
     local part_path="${target_path}.part"
     local download_url="${HF_ENDPOINT}/${repo}/resolve/main/${selected_path}"
 
     if [[ -f "$target_path" ]] && [[ -s "$target_path" ]]; then
-        log_success "Model already downloaded (skipping): $target_path"
+        log_success "${label} already downloaded (skipping): $target_path"
         return 0
     fi
 
+    mkdir -p "$(dirname "$target_path")"
     log_info "Downloading: $download_url"
     log_info "Target path: $target_path"
 
@@ -2539,17 +2544,174 @@ download_hf_model() {
             rm -f "$part_path"
             log_error "Download failed."
         fi
-        exit 1
+        return 1
     done
 
     if [[ ! -s "$part_path" ]]; then
         log_error "Downloaded file is empty: $part_path"
         rm -f "$part_path"
-        exit 1
+        return 1
     fi
 
     mv -f "$part_path" "$target_path"
-    log_success "Downloaded model: $target_path ($(format_bytes "$(file_size_bytes "$target_path")"))"
+    log_success "Downloaded ${label}: $target_path ($(format_bytes "$(file_size_bytes "$target_path")"))"
+    return 0
+}
+
+pick_best_mmproj_from_tree() {
+    local tree_json="$1"
+    local preferred="${2:-}"
+    [[ -n "$tree_json" ]] || return 1
+
+    local rows=()
+    local r
+    while IFS= read -r r; do
+        [[ -n "$r" ]] && rows+=("$r")
+    done < <(
+        jq -r '
+            [
+                .[]?
+                | select(.type == "file")
+                | select(.path | ascii_downcase | endswith(".gguf"))
+                | select(.path | ascii_downcase | contains("mmproj"))
+                | "\(.path)\t\(.size // 0)"
+            ] | .[]
+        ' <<<"$tree_json" 2>/dev/null || true
+    )
+
+    (( ${#rows[@]} > 0 )) || return 1
+
+    if [[ -n "$preferred" ]]; then
+        for r in "${rows[@]}"; do
+            local p="${r%%$'\t'*}"
+            if [[ "$p" == "$preferred" ]] || [[ "$(basename "$p")" == "$preferred" ]]; then
+                printf '%s\n' "$r"
+                return 0
+            fi
+        done
+        return 1
+    fi
+
+    # Preference order: F16 > BF16 > Q8_0 > any non-F32 > first available
+    # Use token boundaries so "bf16" does not match "f16".
+    local pat
+    for pat in "f16" "bf16" "q8_0"; do
+        for r in "${rows[@]}"; do
+            local p_lower
+            p_lower="$(basename "${r%%$'\t'*}")"
+            p_lower="${p_lower,,}"
+            if [[ "$p_lower" =~ (^|[^a-z0-9])${pat}([^a-z0-9]|$) ]]; then
+                printf '%s\n' "$r"
+                return 0
+            fi
+        done
+    done
+    for r in "${rows[@]}"; do
+        local p_lower
+        p_lower="$(basename "${r%%$'\t'*}")"
+        p_lower="${p_lower,,}"
+        if [[ "$p_lower" != *"f32"* ]]; then
+            printf '%s\n' "$r"
+            return 0
+        fi
+    done
+    printf '%s\n' "${rows[0]}"
+    return 0
+}
+
+maybe_link_mmproj_for_pull() {
+    local repo="$1"
+    local model_target_path="$2"
+    local model_base
+    model_base="$(basename "$model_target_path")"
+    local model_stem="${model_base%.gguf}"
+
+    # Skip if the user explicitly pulled an mmproj file itself
+    if [[ "${model_base,,}" == *"mmproj"* ]]; then
+        return 0
+    fi
+    if [[ "$SUB_MMPROJ_MODE" == "no" ]]; then
+        return 0
+    fi
+
+    if [[ -z "$LAST_HF_TREE_JSON" ]]; then
+        fetch_hf_tree_json "$repo" || return 0
+    fi
+
+    local entry=""
+    entry="$(pick_best_mmproj_from_tree "$LAST_HF_TREE_JSON" "$SUB_MMPROJ_FILE" || true)"
+    if [[ -z "$entry" ]]; then
+        if [[ -n "$SUB_MMPROJ_FILE" ]]; then
+            log_warn "Requested mmproj file '${SUB_MMPROJ_FILE}' not found in '${repo}'."
+        fi
+        return 0
+    fi
+
+    local mm_remote mm_size
+    mm_remote="${entry%%$'\t'*}"
+    mm_size="${entry#*$'\t'}"
+
+    local should_dl="0"
+    if [[ "$SUB_MMPROJ_MODE" == "yes" ]]; then
+        should_dl="1"
+    elif [[ -t 0 ]] && [[ "$SUB_YES" != "1" ]]; then
+        local model_sz mm_sz_str total_note=""
+        model_sz="$(file_size_bytes "$model_target_path")"
+        mm_sz_str="$(format_bytes "$mm_size")"
+        if [[ "$model_sz" =~ ^[0-9]+$ ]] && [[ "$mm_size" =~ ^[0-9]+$ ]]; then
+            total_note=" (model+vision weights: ~$(format_bytes "$((model_sz + mm_size))"))"
+        fi
+        if confirm_action "Vision projector detected: $(basename "$mm_remote") (${mm_sz_str})${total_note}. Enable vision support?"; then
+            should_dl="1"
+        fi
+    fi
+
+    [[ "$should_dl" == "1" ]] || return 0
+
+    local mm_dest="${MMPROJ_DIR}/${model_stem}-mmproj.gguf"
+    download_hf_file_to "$repo" "$mm_remote" "$mm_dest" "vision projector" || return 1
+    set_models_ini_key "$model_stem" "mmproj" "$mm_dest"
+    log_success "Linked vision projector in $MODELS_INI_FILE under [${model_stem}]."
+    return 0
+}
+
+LAST_DOWNLOADED_MODEL_PATH=""
+
+download_hf_model() {
+    local repo="$1"
+    local exact_file="$2"
+    local quant="$3"
+    local custom_name="$4"
+    LAST_DOWNLOADED_MODEL_PATH=""
+    LAST_HF_TREE_JSON=""
+
+    if [[ -z "$repo" ]] || [[ "$repo" != */* ]]; then
+        log_error "Invalid or missing --repo '$repo' (expected '<owner>/<repo>')."
+        exit 1
+    fi
+
+    load_hf_token
+
+    local selected_path=""
+    if [[ -n "$exact_file" ]]; then
+        selected_path="$exact_file"
+    else
+        select_hf_file_from_tree "$repo" "${quant:-$DEFAULT_HF_QUANT}"
+        selected_path="$SELECTED_HF_PATH"
+    fi
+
+    local target_name="${custom_name:-$(basename "$selected_path")}"
+    if [[ "$target_name" == *"/"* ]] || [[ "$target_name" == *".."* ]]; then
+        log_error "Invalid --name '$target_name': must be a plain filename inside $MODELS_DIR."
+        exit 1
+    fi
+    if [[ "$target_name" != *.gguf ]]; then
+        target_name="${target_name}.gguf"
+    fi
+
+    local target_path="$MODELS_DIR/$target_name"
+    download_hf_file_to "$repo" "$selected_path" "$target_path" "model" || exit 1
+    LAST_DOWNLOADED_MODEL_PATH="$target_path"
 }
 
 cmd_pull() {
@@ -2579,6 +2741,9 @@ cmd_pull() {
     fi
 
     download_hf_model "$SUB_REPO" "$SUB_FILE" "$SUB_QUANT" "$SUB_NAME"
+    if [[ -n "$LAST_DOWNLOADED_MODEL_PATH" ]]; then
+        maybe_link_mmproj_for_pull "$SUB_REPO" "$LAST_DOWNLOADED_MODEL_PATH" || true
+    fi
 
     if is_router_running; then
         reload_router_models || true
@@ -3219,12 +3384,36 @@ cmd_remove() {
         fi
     fi
 
-    # Clean up stale per-model section in config/models.ini (never touches [*])
+    # Clean up linked mmproj vision projector (if any) and stale models.ini section
+    local rel_stem base_stem cand
+    rel_stem="${abs_target#"$abs_models"/}"
+    rel_stem="${rel_stem%.gguf}"
+    base_stem="$(basename "$rel_stem")"
+
+    local linked_mmproj=""
+    for cand in "${live_id:-}" "$rel_stem" "$base_stem"; do
+        [[ -n "$cand" && "$cand" != "*" ]] || continue
+        linked_mmproj="$(get_models_ini_key "$cand" "mmproj" 2>/dev/null || true)"
+        [[ -n "$linked_mmproj" ]] && break
+    done
+    if [[ -z "$linked_mmproj" ]] && [[ -f "${MMPROJ_DIR}/${base_stem}-mmproj.gguf" ]]; then
+        linked_mmproj="${MMPROJ_DIR}/${base_stem}-mmproj.gguf"
+    fi
+    if [[ -n "$linked_mmproj" ]] && [[ -f "$linked_mmproj" ]]; then
+        local abs_mm_dir abs_mm
+        abs_mm_dir="$(mkdir -p "$MMPROJ_DIR" && cd "$MMPROJ_DIR" && pwd -P)"
+        abs_mm="$(cd "$(dirname "$linked_mmproj")" && pwd -P)/$(basename "$linked_mmproj")"
+        if [[ "$abs_mm" == "${abs_mm_dir}/"* ]]; then
+            local mm_sz_s
+            mm_sz_s="$(format_bytes "$(file_size_bytes "$abs_mm")")"
+            if confirm_action "Also delete linked vision projector '${abs_mm}' (${mm_sz_s})?"; then
+                rm -f "$abs_mm" "${abs_mm}.part"
+                log_success "Removed vision projector: $abs_mm"
+            fi
+        fi
+    fi
+
     if [[ -f "$MODELS_INI_FILE" ]] && [[ -s "$MODELS_INI_FILE" ]]; then
-        local rel_stem base_stem cand
-        rel_stem="${abs_target#"$abs_models"/}"
-        rel_stem="${rel_stem%.gguf}"
-        base_stem="$(basename "$rel_stem")"
         local seen_secs=()
         for cand in "${live_id:-}" "$rel_stem" "$base_stem"; do
             [[ -n "$cand" && "$cand" != "*" ]] || continue
@@ -3591,6 +3780,131 @@ save_profile_map_to_file() {
     log_success "Saved profile '${name}' at: $pfile"
 }
 
+get_models_ini_key() {
+    local section="$1"
+    local key="$2"
+    [[ -f "$MODELS_INI_FILE" ]] || return 0
+    awk -v target="[${section}]" -v want="$key" '
+        BEGIN { in_sec=0 }
+        {
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                in_sec = (line == target);
+                next;
+            }
+            if (!in_sec || line == "" || substr(line, 1, 1) == "#") next;
+            eq = index(line, "=");
+            if (eq > 0) {
+                k = substr(line, 1, eq - 1);
+                v = substr(line, eq + 1);
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", k);
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v);
+                if (k == want) {
+                    print v;
+                    exit;
+                }
+            }
+        }
+    ' "$MODELS_INI_FILE" 2>/dev/null || true
+}
+
+set_models_ini_key() {
+    local section_name="$1"
+    local key="$2"
+    local val="$3"
+    init_workdir
+
+    local tmp_ini="${MODELS_INI_FILE}.key.$$"
+    if [[ ! -f "$MODELS_INI_FILE" ]] || [[ ! -s "$MODELS_INI_FILE" ]]; then
+        {
+            printf '[*]\n'
+            printf 'ctx-size = %s\n' "$CTX"
+            printf 'jinja = true\n'
+            if [[ "$section_name" != "*" ]]; then
+                printf '\n[%s]\n' "$section_name"
+            fi
+            printf '%s = %s\n' "$key" "$val"
+        } > "$tmp_ini"
+        mv -f "$tmp_ini" "$MODELS_INI_FILE"
+        return 0
+    fi
+
+    awk -v target="[${section_name}]" -v want="$key" -v newval="$val" '
+        BEGIN { in_sec=0; found_sec=0; replaced=0 }
+        {
+            raw=$0;
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                if (in_sec && !replaced) {
+                    print want " = " newval;
+                    replaced=1;
+                }
+                in_sec = (line == target);
+                if (in_sec) found_sec=1;
+                print raw;
+                next;
+            }
+            if (in_sec && line != "" && substr(line, 1, 1) != "#") {
+                eq = index(line, "=");
+                if (eq > 0) {
+                    k = substr(line, 1, eq - 1);
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", k);
+                    if (k == want) {
+                        print want " = " newval;
+                        replaced=1;
+                        next;
+                    }
+                }
+            }
+            print raw;
+        }
+        END {
+            if (in_sec && !replaced) {
+                print want " = " newval;
+            } else if (!found_sec) {
+                print "";
+                print target;
+                print want " = " newval;
+            }
+        }
+    ' "$MODELS_INI_FILE" | awk 'NF { blank=0; print; next } { if (!blank) print; blank=1 }' > "$tmp_ini"
+    mv -f "$tmp_ini" "$MODELS_INI_FILE"
+}
+
+remove_models_ini_key() {
+    local section_name="$1"
+    local key="$2"
+    [[ -f "$MODELS_INI_FILE" && -s "$MODELS_INI_FILE" ]] || return 1
+
+    local tmp_ini="${MODELS_INI_FILE}.rmkey.$$"
+    awk -v target="[${section_name}]" -v want="$key" '
+        BEGIN { in_sec=0 }
+        {
+            raw=$0;
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                in_sec = (line == target);
+                print raw;
+                next;
+            }
+            if (in_sec && line != "" && substr(line, 1, 1) != "#") {
+                eq = index(line, "=");
+                if (eq > 0) {
+                    k = substr(line, 1, eq - 1);
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", k);
+                    if (k == want) next;
+                }
+            }
+            print raw;
+        }
+    ' "$MODELS_INI_FILE" > "$tmp_ini"
+    mv -f "$tmp_ini" "$MODELS_INI_FILE"
+    return 0
+}
+
 get_section_profile_tag() {
     local section="$1"
     [[ -f "$MODELS_INI_FILE" ]] || return 0
@@ -3636,6 +3950,18 @@ upsert_models_ini_section() {
         PROF_MAP["ctx-size"]="$CTX"
     fi
 
+    # Preserve existing vision/mmproj keys when updating a per-model section
+    local preserved_kv=()
+    if [[ "$section_name" != "*" ]]; then
+        local pk pv
+        for pk in mmproj mmproj-offload image-min-tokens image-max-tokens; do
+            pv="$(get_models_ini_key "$section_name" "$pk")"
+            if [[ -n "$pv" ]]; then
+                preserved_kv+=("${pk} = ${pv}")
+            fi
+        done
+    fi
+
     local new_sec_file="${MODELS_INI_FILE}.sec.$$"
     {
         printf '[%s]\n' "$section_name"
@@ -3671,6 +3997,10 @@ upsert_models_ini_section() {
             if [[ -n "${PROF_MAP[$k]+x}" ]]; then
                 printf '%s = %s\n' "$k" "${PROF_MAP[$k]}"
             fi
+        done
+        local pkv
+        for pkv in ${preserved_kv[@]+"${preserved_kv[@]}"}; do
+            printf '%s\n' "$pkv"
         done
         printf '\n'
     } > "$new_sec_file"
@@ -5978,6 +6308,206 @@ cmd_url() {
     base_url
 }
 
+infer_hf_repo_for_model() {
+    local stem="$1"
+    local base_name="$stem"
+    base_name="$(basename "$base_name")"
+    base_name="${base_name%.gguf}"
+    # Strip common trailing GGUF quantization tags (e.g. -Q4_0, -Q4_K_M, -UD-Q4_K_XL, -IQ4_XS)
+    local stripped
+    stripped="$(sed -E 's/[-_](UD[-_])?(IQ[0-9]_[A-Z0-9]+|Q[0-9]+(_[A-Z0-9]+)*|BF16|F16|FP16|F32)$//I' <<<"$base_name")"
+    if [[ -n "$stripped" ]] && [[ "$stripped" != "$base_name" ]]; then
+        printf 'unsloth/%s-GGUF\n' "$stripped"
+    fi
+}
+
+cmd_vision() {
+    resolve_effective_config client
+    init_workdir
+
+    local sub="${POSITIONAL_ARGS[0]:-status}"
+    local query="${POSITIONAL_ARGS[1]:-}"
+    case "$sub" in
+        status|list|ls|enable|on|disable|off) ;;
+        *)
+            # Convenience: allow `vision <model-id>` to mean status or show usage cleanly
+            log_error "Unknown vision action '$sub' (expected: status, enable, disable)."
+            exit 1
+            ;;
+    esac
+
+    local files=() f
+    while IFS= read -r f; do
+        [[ -n "$f" ]] && files+=("$f")
+    done < <(list_local_gguf_files)
+
+    if [[ "$sub" == "status" || "$sub" == "list" || "$sub" == "ls" ]]; then
+        ui_header "Vision / Multimodal Status" "$(pretty_path "$MMPROJ_DIR")"
+        if (( ${#files[@]} == 0 )); then
+            printf '  (no .gguf models in %s)\n' "$(pretty_path "$MODELS_DIR")"
+            return 0
+        fi
+        local rel stem mm_path mm_sz
+        for f in "${files[@]}"; do
+            rel="${f#"$MODELS_DIR"/}"
+            stem="${rel%.gguf}"
+            mm_path="$(get_models_ini_key "$stem" "mmproj")"
+            if [[ -z "$mm_path" ]]; then
+                mm_path="$(get_models_ini_key "$(basename "$stem")" "mmproj")"
+            fi
+            if [[ -n "$mm_path" ]] && [[ -f "$mm_path" ]]; then
+                mm_sz="$(format_bytes "$(file_size_bytes "$mm_path")")"
+                printf '  %bON%b  %s\n      %b%s (%s)%b\n' "$GREEN" "$NC" "$stem" "$DIM" "$(pretty_path "$mm_path")" "$mm_sz" "$NC"
+            elif [[ -n "$mm_path" ]]; then
+                printf '  %bBROKEN%b  %s\n      %bmissing: %s%b\n' "$YELLOW" "$NC" "$stem" "$DIM" "$(pretty_path "$mm_path")" "$NC"
+            else
+                printf '  %bOFF%b %s\n' "$DIM" "$NC" "$stem"
+            fi
+        done
+        ui_footer
+        return 0
+    fi
+
+    if (( ${#files[@]} == 0 )); then
+        log_error "No .gguf models found in $MODELS_DIR."
+        exit 1
+    fi
+
+    local target_file=""
+    if [[ -n "$query" ]]; then
+        local matches=() q_lower="${query,,}"
+        for f in "${files[@]}"; do
+            local rel="${f#"$MODELS_DIR"/}"
+            if [[ "$rel" == "$query" ]] || [[ "${rel%.gguf}" == "$query" ]] || [[ "$(basename "${rel%.gguf}")" == "$query" ]]; then
+                matches=("$f")
+                break
+            elif [[ "${rel,,}" == *"$q_lower"* ]]; then
+                matches+=("$f")
+            fi
+        done
+        if (( ${#matches[@]} == 0 )); then
+            log_error "No local model matched '$query' in $MODELS_DIR."
+            exit 1
+        elif (( ${#matches[@]} > 1 )); then
+            log_error "Ambiguous pattern '$query' matched multiple models."
+            exit 1
+        fi
+        target_file="${matches[0]}"
+    else
+        if [[ ! -t 0 ]]; then
+            log_error "Missing <model-id>: ./${SCRIPT_NAME} vision ${sub} <model-id>"
+            exit 1
+        fi
+        ui_header "Select Model (vision ${sub})"
+        local idx
+        for (( idx = 0; idx < ${#files[@]}; idx++ )); do
+            local rel="${files[$idx]#"$MODELS_DIR"/}"
+            local stem="${rel%.gguf}"
+            local mm_p state="OFF"
+            mm_p="$(get_models_ini_key "$stem" "mmproj")"
+            [[ -n "$mm_p" && -f "$mm_p" ]] && state="ON"
+            ui_menu_item "$((idx + 1))" "$stem" "vision: ${state}"
+        done
+        ui_menu_item "0" "Cancel"
+        ui_footer
+        local pick=""
+        while true; do
+            read -r -p "Model [0-${#files[@]}, def 0]: " pick || true
+            pick="${pick:-0}"
+            if [[ "$pick" == "0" || "${pick,,}" == "q" || "${pick,,}" == "b" || "${pick,,}" == "back" ]]; then
+                return 0
+            fi
+            if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= ${#files[@]} )); then
+                target_file="${files[$((pick - 1))]}"
+                break
+            fi
+            printf 'Enter a number between 0 and %d.\n' "${#files[@]}" >&2
+        done
+    fi
+
+    local model_stem
+    model_stem="$(basename "${target_file%.gguf}")"
+
+    if [[ "$sub" == "disable" || "$sub" == "off" ]]; then
+        local cur_mm
+        cur_mm="$(get_models_ini_key "$model_stem" "mmproj")"
+        remove_models_ini_key "$model_stem" "mmproj" || true
+        log_success "Disabled vision for [${model_stem}] in $MODELS_INI_FILE."
+        if [[ -n "$cur_mm" ]] && [[ -f "$cur_mm" ]]; then
+            local abs_mm_dir abs_mm
+            abs_mm_dir="$(cd "$MMPROJ_DIR" && pwd -P)"
+            abs_mm="$(cd "$(dirname "$cur_mm")" && pwd -P)/$(basename "$cur_mm")"
+            if [[ "$abs_mm" == "${abs_mm_dir}/"* ]]; then
+                local mm_sz_s
+                mm_sz_s="$(format_bytes "$(file_size_bytes "$abs_mm")")"
+                if confirm_action "Also delete projector file '${abs_mm}' (${mm_sz_s}) to free space?"; then
+                    rm -f "$abs_mm" "${abs_mm}.part"
+                    log_success "Removed projector: $abs_mm"
+                fi
+            fi
+        fi
+        if is_router_running; then
+            reload_router_models || true
+        fi
+        return 0
+    fi
+
+    # Enable vision: download mmproj into $MMPROJ_DIR and link in models.ini
+    load_hf_token
+    local repo="$SUB_REPO"
+    local inferred_repo=""
+    inferred_repo="$(infer_hf_repo_for_model "$model_stem" || true)"
+    if [[ -z "$repo" ]]; then
+        if [[ -t 0 ]] && [[ "$SUB_YES" != "1" ]]; then
+            read -r -p "Hugging Face repo for '${model_stem}' [${inferred_repo}]: " repo || true
+            repo="${repo:-$inferred_repo}"
+        else
+            repo="$inferred_repo"
+        fi
+    fi
+    if [[ -z "$repo" ]] || [[ "$repo" != */* ]]; then
+        log_error "Missing or invalid Hugging Face repo. Pass --repo <owner>/<repo>."
+        exit 1
+    fi
+
+    fetch_hf_tree_json "$repo" || exit 1
+    local entry=""
+    entry="$(pick_best_mmproj_from_tree "$LAST_HF_TREE_JSON" "$SUB_MMPROJ_FILE" || true)"
+    if [[ -z "$entry" ]]; then
+        log_error "No matching mmproj .gguf projector found in '${repo}'."
+        exit 1
+    fi
+
+    local mm_remote mm_size model_sz mm_sz_str total_note=""
+    mm_remote="${entry%%$'\t'*}"
+    mm_size="${entry#*$'\t'}"
+    model_sz="$(file_size_bytes "$target_file")"
+    mm_sz_str="$(format_bytes "$mm_size")"
+    if [[ "$model_sz" =~ ^[0-9]+$ ]] && [[ "$mm_size" =~ ^[0-9]+$ ]]; then
+        total_note=" (combined weights: ~$(format_bytes "$((model_sz + mm_size))"))"
+    fi
+    if ! confirm_action "Download $(basename "$mm_remote") (${mm_sz_str})${total_note} and enable vision for '${model_stem}'?"; then
+        log_info "Cancelled vision setup."
+        return 0
+    fi
+
+    local mm_dest="${MMPROJ_DIR}/${model_stem}-mmproj.gguf"
+    download_hf_file_to "$repo" "$mm_remote" "$mm_dest" "vision projector" || exit 1
+    set_models_ini_key "$model_stem" "mmproj" "$mm_dest"
+    log_success "Enabled vision for [${model_stem}] -> $mm_dest"
+
+    if is_router_running; then
+        if [[ "$ENVFILE_PRESET_ACTIVE" == "1" ]]; then
+            reload_router_models || true
+            log_info "Reload the model in Llama Chat (or run: llm-server load ${model_stem}) to activate image uploads."
+        else
+            log_warn "Running router was started without --models-preset. Run './${SCRIPT_NAME} restart' to activate vision."
+        fi
+    else
+        log_info "Start the router ('./${SCRIPT_NAME} start' or 'pocketcode chat -y') to use vision in Llama Chat."
+    fi
+}
+
 cmd_chat() {
     resolve_effective_config client
 
@@ -7358,6 +7888,7 @@ run_wizard_subshell_action() {
             12) cmd_bench ;;
             13) cmd_chat ;;
             14) cmd_remove ;;
+            15) cmd_vision ;;
         esac
     )
     rc=$?
@@ -7413,6 +7944,7 @@ cmd_wizard() {
         ui_menu_item "12" "Benchmark Backends (bench)"
         ui_menu_item "13" "Open Chat UI in Browser (chat)"
         ui_menu_item "14" "Remove Model / Cleanup (remove)"
+        ui_menu_item "15" "Vision / mmproj Setup (vision)"
         ui_menu_item "0" "Exit"
         ui_footer
 
@@ -7422,7 +7954,7 @@ cmd_wizard() {
         fi
 
         local choice=""
-        if ! read -r -p "Action [0-14, def ${def_act}]: " choice; then
+        if ! read -r -p "Action [0-15, def ${def_act}]: " choice; then
             printf '\n'
             rm -f "$wiz_wd_file"
             return 0
@@ -7438,7 +7970,7 @@ cmd_wizard() {
             11)
                 cmd_profile "wizard"
                 ;;
-            1|2|3|4|5|6|7|8|9|10|12|13|14)
+            1|2|3|4|5|6|7|8|9|10|12|13|14|15)
                 local wrc=0
                 run_wizard_subshell_action "$choice" "$wiz_wd_file" || wrc=$?
                 if [[ "$choice" != "10" ]]; then
@@ -7446,7 +7978,7 @@ cmd_wizard() {
                 fi
                 ;;
             *)
-                log_warn "Invalid wizard option: '$choice' (enter 0..14)."
+                log_warn "Invalid wizard option: '$choice' (enter 0..15)."
                 ;;
         esac
     done
@@ -7481,6 +8013,7 @@ main() {
         devices)            cmd_devices ;;
         presets-init)       cmd_presets_init ;;
         profile|profiles)   cmd_profile ;;
+        vision|mmproj)      cmd_vision ;;
         sync-pi)            cmd_sync_pi ;;
         install-cli)        cmd_install_cli ;;
         uninstall-cli)      cmd_uninstall_cli ;;

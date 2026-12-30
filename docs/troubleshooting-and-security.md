@@ -35,6 +35,16 @@ Both `dev-start.sh` and `llama-termux.sh` acquire `termux-wake-lock`. Stopping t
 ### Adreno GPU `vk::Queue::submit: ErrorDeviceLost`
 Default `ubatch-size=512` can trip Android Adreno's `kgsl` watchdog. Restart with `--ubatch-size 128 --batch-size 256` (or let `llm-server bench` pick stable per-model flags).
 
+### Garbled tokens (`<think>` loops, `101010...`, symbol junk) on Adreno Vulkan
+On Adreno 829 (`SM8845`), Vulkan integer dot product shaders can corrupt model outputs (even when `--vk-disable-f16` is set). Pass `--vk-disable-int-dot` (`GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1`) or switch to `--backend cpu` with `q8_0` KV cache (`-fa on -ctk q8_0 -ctv q8_0`). Saved `# @backend` / `# @vk-disable-*` metadata in `config/models.ini` `[*]` now persists across `start`, `restart`, and `up`.
+
+### Llama Chat says a vision model doesn't support images
+`llama.cpp` loads vision encoders from a separate `mmproj-*.gguf` projector file—text weights alone disable image uploads in Llama Chat. Enable vision for an existing model with:
+```bash
+llm-server vision enable Qwen3.5-4B-Q4_0 --repo unsloth/Qwen3.5-4B-GGUF
+```
+Or pass `--mmproj` when running `llm-server pull`. See [Vision and Multimodal Models](local-llm.md#vision-and-multimodal-models-mmproj) for RAM guidance and projector details.
+
 ### Vulkan package conflict
 Do **not** install `vulkan-loader-generic` or `mesa-vulkan-icd-freedreno` alongside `vulkan-loader-android`.
 

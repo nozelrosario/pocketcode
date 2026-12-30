@@ -11,6 +11,7 @@ $LLAMA_WORKDIR/                 # Default: ~/llama-local
 ├── bin/llama-termux.sh         # Deployed copy invoked by global `llm-server`
 ├── models/                     # Downloaded .gguf files served via --models-dir
 ├── cache/                      # Exported as LLAMA_CACHE on every invocation
+├── mmproj/                     # Multimodal vision projectors (kept outside models/)
 ├── lib/                        # Isolated copies of /vendor/lib64/libOpenCL*.so (OpenCL mode)
 ├── logs/llama-server.log       # Router & child model output
 ├── run/
@@ -55,11 +56,11 @@ llm-server test-tools
 | `wizard` *(or no args)* | Launches the interactive mobile-friendly wizard menu. |
 | `up [--repo ...] [--profile <name>]` | Runs guided setup (skip prompts with `-y`), ensures a model exists (defaults to `unsloth/gemma-4-E2B-it-GGUF` `Q4_0` only when `models/` is empty), optionally applies a profile, starts the router, and updates `pi-models-snippet.json`. |
 | `setup [--backend auto\|vulkan\|opencl\|cpu]` | Configures `$LLAMA_WORKDIR`, backend, and optional `HF_TOKEN`; installs Termux packages (`llama-cpp`, `curl`, `jq`, plus `llama-cpp-backend-vulkan`, `vulkan-loader-android`, `llama-cpp-backend-opencl`, and `opencl-vendor-driver` for `auto`); probes Vulkan → OpenCL GPU visibility. |
-| `pull \| download [--repo <repo>]` | Zero-Python resumable Hugging Face GGUF downloader via `curl` + `jq` (`--file <exact.gguf>` or `--quant <quant>`, defaults to `Q4_0`). Prompts for a read-only `HF_TOKEN` on `401`/`403`/`404` or failure, and reloads the live router (`GET /models?reload=1`). |
+| `pull \| download [--repo <repo>] [--mmproj \| --no-mmproj]` | Zero-Python resumable Hugging Face GGUF downloader via `curl` + `jq` (`--file <exact.gguf>` or `--quant <quant>`, defaults to `Q4_0`). Detects vision projectors (`mmproj-*.gguf`), prompts interactively (or downloads automatically with `--mmproj`), links them in `config/models.ini`, and reloads the live router. |
 | `models \| list` | Shows Model ID, live status (`loaded`, `loading`, `unloaded`, `stopped`), and disk size. |
 | `load \| use \| switch [<id>] [--profile <name>]` | Pre-loads/switches a model via `POST /models/load`. Optionally applies a built-in/custom profile to `[<id>]` in `models.ini` and reloads cleanly. |
 | `unload [<id> \| --all]` | Unloads one model or all loaded models via `POST /models/unload` to free RAM immediately. |
-| `remove \| rm [<id>] [-y\|--yes]` | Shows an interactive picker if `<id>` is omitted (including partial `*.part` downloads). Unloads if loaded, confirms deletion, deletes the `.gguf` (plus matching `.part` and stale `[<id>]` section in `config/models.ini`), reloads router, and refreshes Pi snippet. Also available as wizard option `14`. |
+| `remove \| rm [<id>] [-y\|--yes]` | Shows an interactive picker if `<id>` is omitted (including partial `*.part` downloads). Unloads if loaded, confirms deletion, deletes the `.gguf` (plus matching `.part`, linked `mmproj` projector, and stale `[<id>]` section in `config/models.ini`), reloads router, and refreshes Pi snippet. Also available as wizard option `14`. |
 | `rescan` | Calls `GET /models?reload=1` and regenerates `pi-models-snippet.json`. |
 | `start \| stop [--release-wake-lock] \| restart \| status \| logs \| url` | Lifecycle management. `stop` preserves Termux's wake-lock for other active tabs unless `--release-wake-lock` is passed; `url` prints `http://<host>:<port>/v1`. |
 | `chat \| ui \| open [-y\|--yes]` | Opens `llama-server`'s built-in **Llama Chat** web UI in your phone browser (`termux-open-url`, with fallback URL output). Prompts to start the router if stopped (or auto-starts with `-y`). |
@@ -68,7 +69,8 @@ llm-server test-tools
 | `bench \| benchmark [--model <id>] [--mode quick\|deep]` | Runs `llama-bench -o json` across CPU, Vulkan (`ub=128` default / `no-idot` / `no-f16`), and OpenCL (`--mode deep` also sweeps `-ngl 16`, `no-cm`, `-fa off`, and KV `q8_0`); smoke-tests winners with real chat/tool calling; saves JSON report in `logs/`; offers to save/update/apply a profile. |
 | `devices \| --list-devices` | Lists detected Vulkan/OpenCL GPU devices via `llama-server --list-devices`. |
 | `presets-init [--profile <name>] [-y\|--yes]` | Generates `config/models.ini` from downloaded `.gguf` files starting directly with `[*]` (defaults to `mobile-balanced`). |
-| `profile [list\|show\|create\|apply\|delete]` | Manages built-in (`mobile-balanced`, `mobile-coding`, `fast-chat`, `deep-thinking`) and custom profiles in `config/profiles/*.ini`. |
+| `profile [list\|show\|create\|apply\|delete]` | Manages built-in (`mobile-balanced`, `mobile-coding`, `fast-chat`, `deep-thinking`) and custom profiles in `config/profiles/*.ini` (preserves linked `mmproj` vision settings). |
+| `vision [status\|enable\|disable] [<id>]` | Shows vision status for local models, downloads & links a matching `mmproj-*.gguf` projector (stored in `$LLAMA_WORKDIR/mmproj/`), or disables/removes vision to reclaim RAM/disk. Also available as wizard option `15`. |
 | `sync-pi [--pi-target ...]` | Auto-detects `pi` (Native Termux and/or PRoot Ubuntu) and merges `pi-models-snippet.json` (`llama-local`) into `models.json`. Remembered targets auto-sync on future `pull`/`up`/`remove`/`rescan`. |
 | `install-cli [-y\|--yes]` / `uninstall-cli [-y\|--yes]` | Installs or removes `$PREFIX/bin/llm-server` → `$LLAMA_WORKDIR/bin/llama-termux.sh`. |
 
@@ -101,6 +103,8 @@ llm-server test-tools
 | `--no-ui, --no-webui` / `--ui, --webui` | `LLAMA_NO_UI` | `0` | Disable (`1`) or explicitly enable (`0`) the built-in Llama Chat browser UI |
 | `--foreground` | `LLAMA_FOREGROUND` | `0` | Attach router to terminal |
 | `--hf-token-file <path>` | `HF_TOKEN` / `HF_ENDPOINT` | `$LLAMA_WORKDIR/config/hf_token` | Hugging Face auth and endpoint override |
+| `--mmproj` / `--no-mmproj` | — | *(prompt)* | Auto-download (`--mmproj`) or skip (`--no-mmproj`) a repo's vision projector during `pull` |
+| `--mmproj-file <name>` | — | *(auto: F16 > BF16)* | Choose a specific `mmproj-*.gguf` file during `pull` or `vision enable` |
 | `-y, --yes` | — | `0` | Skip interactive prompts |
 | — | `LLAMA_WORKDIR` | `$HOME/llama-local` | Isolated root directory |
 
@@ -149,6 +153,32 @@ bash bootstrap.sh chat       # or: llm-server chat  (aliases: ui, open)
 - **API key protection:** If `LLAMA_API_KEY` is configured, `chat` prints a reminder (**never the key itself**) to paste your key into Llama Chat Settings after the page opens.
 - **Optional UI defaults:** If `$LLAMA_WORKDIR/config/webui.json` exists and is non-empty, `llama-termux.sh` passes `--ui-config-file` automatically.
 - **Headless API-only mode:** Start with `--no-ui` (or `LLAMA_NO_UI=1`) to pass `--no-webui` and disable the browser UI.
+
+---
+
+## Vision and Multimodal Models (`mmproj`)
+
+In `llama.cpp`, vision-capable models (such as **Qwen3.5** and **Gemma 4**) ship their vision encoder as a **separate projector file** (`mmproj-*.gguf`). Without it, Llama Chat reports that the model does not support images.
+
+```bash
+# Check vision status for all downloaded models
+llm-server vision
+
+# Download & link the F16 projector for an existing model (e.g. Qwen3.5 or Gemma 4)
+llm-server vision enable Qwen3.5-4B-Q4_0 --repo unsloth/Qwen3.5-4B-GGUF
+
+# Or pull a new model with vision enabled in one step
+llm-server pull --repo unsloth/Qwen3.5-4B-GGUF --quant Q4_0 --mmproj
+
+# Disable vision (and optionally delete the projector file to free disk/RAM)
+llm-server vision disable Qwen3.5-4B-Q4_0
+```
+
+- **Isolated storage:** Projectors live in `$LLAMA_WORKDIR/mmproj/<model-id>-mmproj.gguf` (never inside `models/`), so router mode won't list them as standalone chat models.
+- **Profile-safe linking:** `mmproj = <path>` is written under `[<model-id>]` in `config/models.ini`, and `llama-termux.sh` preserves it whenever you apply or switch profiles.
+- **Projector precision:** Defaults to `mmproj-F16.gguf` (preferred over `BF16` and much smaller than `F32`). Override with `--mmproj-file <name>` if needed.
+- **Mobile RAM note:** The projector loads alongside the model weights (e.g., `Qwen3.5-4B-Q4_0` `~2.5 GiB` + `mmproj-F16.gguf` `~641 MiB` ≈ `3.1 GiB` before KV cache; `gemma-4-E2B-it-Q4_0` `~2.9 GiB` + `mmproj-F16.gguf` `~940 MiB` ≈ `3.8 GiB`). Keep `--models-max 1` and use `llm-server vision disable <id>` on low-RAM phones if needed.
+- **Router restart note:** Once linked, reload or restart the router (`llm-server restart` if `models.ini` wasn't active yet) and reopen `pocketcode chat` — Llama Chat will automatically enable image uploads.
 
 ---
 
