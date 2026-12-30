@@ -61,6 +61,7 @@ ${BOLD}COMMANDS:${NC}
   env | setup [args...]     Run workspace & AI harness installer (setup-dev.sh)
   git | profile [args...]   Add isolated Git, SSH & gh CLI profile (add-git-profile.sh)
   llm | server [args...]    Launch local llama.cpp router manager (llama-termux.sh)
+  chat | ui [args...]       Open built-in Llama Chat UI in your phone browser
   dev | start [dir]         Start AcodeX (axs) and open PRoot Ubuntu (dev-start.sh)
   status                    Quick read-only check of installed host tools
   help | -h | --help        Show this help message
@@ -69,6 +70,7 @@ ${BOLD}EXAMPLES:${NC}
   bash bootstrap.sh env
   bash bootstrap.sh git work
   bash bootstrap.sh llm up
+  bash bootstrap.sh chat
   bash bootstrap.sh dev /sdcard/Projects/work
   bash bootstrap.sh status
 EOF
@@ -119,12 +121,14 @@ run_interactive_menu() {
         printf '     %bOffline llama.cpp server, Vulkan/OpenCL & bench%b\n' "$DIM" "$NC"
         printf '  %b4)%b Launch Dev Session        %b(dev)%b\n' "$BOLD" "$NC" "$DIM" "$NC"
         printf '     %bStart AcodeX (axs) and enter PRoot Ubuntu%b\n' "$DIM" "$NC"
-        printf '  %b5)%b Host Tool Status          %b(status)%b\n' "$BOLD" "$NC" "$DIM" "$NC"
+        printf '  %b5)%b Open Local Chat UI        %b(chat)%b\n' "$BOLD" "$NC" "$DIM" "$NC"
+        printf '     %bOpen llama-server Llama Chat in phone browser%b\n' "$DIM" "$NC"
+        printf '  %b6)%b Host Tool Status          %b(status)%b\n' "$BOLD" "$NC" "$DIM" "$NC"
         printf '  %b0)%b Exit\n' "$BOLD" "$NC"
         printf '%b------------------------------------------%b\n' "$CYAN" "$NC"
 
         local choice=""
-        if ! read -r -p "Select [0-5]: " choice; then
+        if ! read -r -p "Select [0-6]: " choice; then
             printf '\n'
             exit 0
         fi
@@ -146,14 +150,18 @@ run_interactive_menu() {
                 require_script "${SCRIPTS_DIR}/dev-start.sh"
                 bash "${SCRIPTS_DIR}/dev-start.sh" || printf '%b[WARN]%b dev-start.sh exited with status %s\n' "$YELLOW" "$NC" "$?" >&2
                 ;;
-            5|status)
+            5|chat|ui)
+                require_script "${SCRIPTS_DIR}/llama-termux.sh"
+                bash "${SCRIPTS_DIR}/llama-termux.sh" chat || printf '%b[WARN]%b llama-termux.sh chat exited with status %s\n' "$YELLOW" "$NC" "$?" >&2
+                ;;
+            6|status)
                 show_status
                 ;;
             0|q|quit|exit)
                 exit 0
                 ;;
             *)
-                printf '%bPlease enter a number between 0 and 5.%b\n' "$YELLOW" "$NC"
+                printf '%bPlease enter a number between 0 and 6.%b\n' "$YELLOW" "$NC"
                 ;;
         esac
     done
@@ -184,6 +192,10 @@ main() {
         llm|server)
             require_script "${SCRIPTS_DIR}/llama-termux.sh"
             exec bash "${SCRIPTS_DIR}/llama-termux.sh" "$@"
+            ;;
+        chat|ui)
+            require_script "${SCRIPTS_DIR}/llama-termux.sh"
+            exec bash "${SCRIPTS_DIR}/llama-termux.sh" chat "$@"
             ;;
         dev|start)
             require_script "${SCRIPTS_DIR}/dev-start.sh"

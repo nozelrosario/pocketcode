@@ -241,6 +241,7 @@ set_workdir_paths() {
     PI_SNIPPET_FILE="$CONFIG_DIR/pi-models-snippet.json"
     PI_SYNC_TARGETS_FILE="$CONFIG_DIR/pi-sync-targets"
     HF_TOKEN_FILE="$CONFIG_DIR/hf_token"
+    WEBUI_CONFIG_FILE="$CONFIG_DIR/webui.json"
     INSTALLED_SCRIPT="$BIN_DIR/llama-termux.sh"
 }
 
@@ -259,6 +260,7 @@ DEFAULT_VK_DISABLE_F16="0"
 DEFAULT_NO_AUTOLOAD="0"
 DEFAULT_FOREGROUND="0"
 DEFAULT_NO_METRICS="0"
+DEFAULT_NO_UI="0"
 DEFAULT_PI_TARGET="auto"
 DEFAULT_PROFILE=""
 DEFAULT_PARALLEL=""
@@ -295,6 +297,7 @@ ENV_VK_DISABLE_F16="${LLAMA_VK_DISABLE_F16:-}"
 ENV_NO_AUTOLOAD="${LLAMA_NO_AUTOLOAD:-}"
 ENV_FOREGROUND="${LLAMA_FOREGROUND:-}"
 ENV_NO_METRICS="${LLAMA_NO_METRICS:-}"
+ENV_NO_UI="${LLAMA_NO_UI:-}"
 ENV_PI_TARGET="${LLAMA_PI_TARGET:-}"
 ENV_PROFILE="${LLAMA_PROFILE:-}"
 ENV_PARALLEL="${LLAMA_PARALLEL:-}"
@@ -330,6 +333,7 @@ CLI_VK_DISABLE_F16=""
 CLI_NO_AUTOLOAD=""
 CLI_FOREGROUND=""
 CLI_NO_METRICS=""
+CLI_NO_UI=""
 CLI_HF_TOKEN_FILE=""
 CLI_PI_TARGET=""
 CLI_PROFILE=""
@@ -390,6 +394,7 @@ VK_DISABLE_F16="$DEFAULT_VK_DISABLE_F16"
 NO_AUTOLOAD="$DEFAULT_NO_AUTOLOAD"
 FOREGROUND="$DEFAULT_FOREGROUND"
 NO_METRICS="$DEFAULT_NO_METRICS"
+NO_UI="$DEFAULT_NO_UI"
 PI_TARGET="$DEFAULT_PI_TARGET"
 PROFILE="$DEFAULT_PROFILE"
 PARALLEL="$DEFAULT_PARALLEL"
@@ -425,6 +430,7 @@ ENVFILE_VK_DISABLE_INT_DOT=""
 ENVFILE_VK_DISABLE_F16=""
 ENVFILE_NO_AUTOLOAD=""
 ENVFILE_NO_METRICS=""
+ENVFILE_NO_UI=""
 ENVFILE_PRESET_ACTIVE=""
 ENVFILE_PARALLEL=""
 ENVFILE_FLASH_ATTN=""
@@ -490,6 +496,9 @@ ${BOLD}COMMANDS:${NC}
   start | stop [--release-wake-lock] | restart | status | logs [-f] [-n <lines>] | url
       Manage the router process. 'stop' preserves Termux wake-lock for other tabs
       unless '--release-wake-lock' is passed. 'url' prints http://<host>:<port>/v1.
+  chat | ui | open [-y|--yes]
+      Open llama-server's built-in Llama Chat UI in your phone browser
+      (prompts to start router if stopped, or auto-starts with -y).
   stats | monitor | top [--watch|-w] [--interval <sec>]
       Show realtime CPU, RAM, active model, context/KV cache, and input/output token stats.
   test-tools [<model-id>]
@@ -530,6 +539,8 @@ ${BOLD}GLOBAL OPTIONS (env overrides in parentheses):${NC}
   --no-vk-disable-f16    Enable Vulkan fp16 math (LLAMA_VK_DISABLE_F16=0)
   --no-autoload          Pass --no-models-autoload (LLAMA_NO_AUTOLOAD=1)
   --no-metrics           Disable llama-server --metrics endpoint (LLAMA_NO_METRICS=1)
+  --no-ui, --no-webui    Disable built-in Llama Chat UI (LLAMA_NO_UI=1)
+  --ui, --webui          Enable built-in Llama Chat UI (LLAMA_NO_UI=0)
   --foreground           Run router attached to terminal with clean shutdown traps
   --watch, -w            Live refresh for 'stats' (use --interval <sec>, default: 2)
   --pi-target <target>   auto | termux | proot | all (LLAMA_PI_TARGET, default: ${DEFAULT_PI_TARGET})
@@ -908,6 +919,12 @@ parse_cli_args() {
             --no-metrics)
                 CLI_NO_METRICS="1"; shift
                 ;;
+            --no-ui|--no-webui)
+                CLI_NO_UI="1"; shift
+                ;;
+            --ui|--webui)
+                CLI_NO_UI="0"; shift
+                ;;
             --foreground)
                 CLI_FOREGROUND="1"; shift
                 ;;
@@ -1180,6 +1197,7 @@ read_router_env() {
     ENVFILE_VK_DISABLE_F16=""
     ENVFILE_NO_AUTOLOAD=""
     ENVFILE_NO_METRICS=""
+    ENVFILE_NO_UI=""
     ENVFILE_PRESET_ACTIVE=""
     ENVFILE_PARALLEL=""
     ENVFILE_FLASH_ATTN=""
@@ -1223,6 +1241,7 @@ read_router_env() {
             LLAMA_ACTIVE_VK_DISABLE_F16)     ENVFILE_VK_DISABLE_F16="$val" ;;
             LLAMA_ACTIVE_NO_AUTOLOAD)        ENVFILE_NO_AUTOLOAD="$val" ;;
             LLAMA_ACTIVE_NO_METRICS)         ENVFILE_NO_METRICS="$val" ;;
+            LLAMA_ACTIVE_NO_UI)              ENVFILE_NO_UI="$val" ;;
             LLAMA_ACTIVE_PRESET_ACTIVE)      ENVFILE_PRESET_ACTIVE="$val" ;;
             LLAMA_ACTIVE_PARALLEL)           ENVFILE_PARALLEL="$val" ;;
             LLAMA_ACTIVE_FLASH_ATTN)         ENVFILE_FLASH_ATTN="$val" ;;
@@ -1270,6 +1289,7 @@ LLAMA_ACTIVE_THREADS="${THREADS}"
 LLAMA_ACTIVE_MODELS_MAX="${MODELS_MAX}"
 LLAMA_ACTIVE_NO_AUTOLOAD="${NO_AUTOLOAD}"
 LLAMA_ACTIVE_NO_METRICS="${NO_METRICS}"
+LLAMA_ACTIVE_NO_UI="${NO_UI}"
 LLAMA_ACTIVE_PRESET_ACTIVE="${preset_active}"
 LLAMA_ACTIVE_PARALLEL="${PARALLEL}"
 LLAMA_ACTIVE_FLASH_ATTN="${FLASH_ATTN}"
@@ -1322,6 +1342,7 @@ resolve_effective_config() {
         VK_DISABLE_F16="$(normalize_bool "${CLI_VK_DISABLE_F16:-${ENV_VK_DISABLE_F16:-${ENVFILE_VK_DISABLE_F16:-$DEFAULT_VK_DISABLE_F16}}}")"
         NO_AUTOLOAD="$(normalize_bool "${CLI_NO_AUTOLOAD:-${ENV_NO_AUTOLOAD:-${ENVFILE_NO_AUTOLOAD:-$DEFAULT_NO_AUTOLOAD}}}")"
         NO_METRICS="$(normalize_bool "${CLI_NO_METRICS:-${ENV_NO_METRICS:-${ENVFILE_NO_METRICS:-$DEFAULT_NO_METRICS}}}")"
+        NO_UI="$(normalize_bool "${CLI_NO_UI:-${ENV_NO_UI:-${ENVFILE_NO_UI:-$DEFAULT_NO_UI}}}")"
         PARALLEL="${CLI_PARALLEL:-${ENV_PARALLEL:-${ENVFILE_PARALLEL:-$DEFAULT_PARALLEL}}}"
         FLASH_ATTN="${CLI_FLASH_ATTN:-${ENV_FLASH_ATTN:-${ENVFILE_FLASH_ATTN:-$DEFAULT_FLASH_ATTN}}}"
         BATCH_SIZE="${CLI_BATCH_SIZE:-${ENV_BATCH_SIZE:-${ENVFILE_BATCH_SIZE:-$DEFAULT_BATCH_SIZE}}}"
@@ -1352,6 +1373,7 @@ resolve_effective_config() {
         VK_DISABLE_F16="$(normalize_bool "${CLI_VK_DISABLE_F16:-${ENV_VK_DISABLE_F16:-$DEFAULT_VK_DISABLE_F16}}")"
         NO_AUTOLOAD="$(normalize_bool "${CLI_NO_AUTOLOAD:-${ENV_NO_AUTOLOAD:-$DEFAULT_NO_AUTOLOAD}}")"
         NO_METRICS="$(normalize_bool "${CLI_NO_METRICS:-${ENV_NO_METRICS:-$DEFAULT_NO_METRICS}}")"
+        NO_UI="$(normalize_bool "${CLI_NO_UI:-${ENV_NO_UI:-$DEFAULT_NO_UI}}")"
         PARALLEL="${CLI_PARALLEL:-${ENV_PARALLEL:-$DEFAULT_PARALLEL}}"
         FLASH_ATTN="${CLI_FLASH_ATTN:-${ENV_FLASH_ATTN:-$DEFAULT_FLASH_ATTN}}"
         BATCH_SIZE="${CLI_BATCH_SIZE:-${ENV_BATCH_SIZE:-$DEFAULT_BATCH_SIZE}}"
@@ -5140,6 +5162,12 @@ build_server_args() {
         SERVER_ARGS+=(--metrics)
     fi
 
+    if [[ "$NO_UI" == "1" ]]; then
+        SERVER_ARGS+=(--no-webui)
+    elif [[ -f "$WEBUI_CONFIG_FILE" ]] && [[ -s "$WEBUI_CONFIG_FILE" ]]; then
+        SERVER_ARGS+=(--ui-config-file "$WEBUI_CONFIG_FILE")
+    fi
+
     [[ -n "$PARALLEL" ]]          && SERVER_ARGS+=(--parallel "$PARALLEL")
     [[ -n "$FLASH_ATTN" ]]        && SERVER_ARGS+=(--flash-attn "$FLASH_ATTN")
     [[ -n "$BATCH_SIZE" ]]        && SERVER_ARGS+=(--batch-size "$BATCH_SIZE")
@@ -5668,6 +5696,56 @@ cmd_logs() {
 cmd_url() {
     resolve_effective_config client
     base_url
+}
+
+cmd_chat() {
+    resolve_effective_config client
+
+    if ! is_router_running && ! port_is_listening; then
+        if [[ "$SUB_YES" == "1" ]]; then
+            log_info "Router is not running; starting it now..."
+            cmd_start
+            resolve_effective_config client
+        elif [[ -t 0 ]]; then
+            if confirm_action "Router is not running. Start it now?"; then
+                cmd_start
+                resolve_effective_config client
+            else
+                log_info "Cancelled. Start the router later with: ./${SCRIPT_NAME} start"
+                return 0
+            fi
+        else
+            log_error "Router is not running. Start it with './${SCRIPT_NAME} start' (or re-run 'chat -y')."
+            exit 1
+        fi
+    fi
+
+    if [[ "$NO_UI" == "1" ]]; then
+        log_warn "Router is running with --no-ui (LLAMA_NO_UI=1); built-in Llama Chat is disabled."
+        log_info "Restart without --no-ui to enable it: ./${SCRIPT_NAME} restart --ui"
+        exit 1
+    fi
+
+    local ui_host="$HOST"
+    if [[ "$ui_host" == "0.0.0.0" || "$ui_host" == "::" ]]; then
+        ui_host="127.0.0.1"
+    fi
+    local ui_url="http://${ui_host}:${PORT}"
+
+    printf 'Chat UI    : %s\n' "$ui_url"
+    if [[ -n "$API_KEY" ]]; then
+        log_info "API key auth is enabled (LLAMA_API_KEY is set). Enter your key in Llama Chat Settings after the page opens."
+    fi
+
+    if command -v termux-open-url >/dev/null 2>&1; then
+        if termux-open-url "$ui_url" >/dev/null 2>&1; then
+            log_success "Opened Llama Chat in your browser."
+        else
+            log_warn "Could not launch browser automatically. Open this URL manually: ${ui_url}"
+        fi
+    else
+        log_info "Open this URL in your browser: ${ui_url}"
+    fi
 }
 
 # ------------------------------------------------------------------------------
@@ -6977,6 +7055,7 @@ run_wizard_subshell_action() {
             9) cmd_sync_pi ;;
             10) SUB_WATCH="1"; cmd_stats ;;
             12) cmd_bench ;;
+            13) cmd_chat ;;
         esac
     )
     rc=$?
@@ -7030,6 +7109,7 @@ cmd_wizard() {
         ui_menu_item "10" "Realtime Stats (stats --watch)"
         ui_menu_item "11" "Profiles & Composer (profile)"
         ui_menu_item "12" "Benchmark Backends (bench)"
+        ui_menu_item "13" "Open Chat UI in Browser (chat)"
         ui_menu_item "0" "Exit"
         ui_footer
 
@@ -7039,7 +7119,7 @@ cmd_wizard() {
         fi
 
         local choice=""
-        if ! read -r -p "Action [0-12, def ${def_act}]: " choice; then
+        if ! read -r -p "Action [0-13, def ${def_act}]: " choice; then
             printf '\n'
             rm -f "$wiz_wd_file"
             return 0
@@ -7055,7 +7135,7 @@ cmd_wizard() {
             11)
                 cmd_profile "wizard"
                 ;;
-            1|2|3|4|5|6|7|8|9|10|12)
+            1|2|3|4|5|6|7|8|9|10|12|13)
                 local wrc=0
                 run_wizard_subshell_action "$choice" "$wiz_wd_file" || wrc=$?
                 if [[ "$choice" != "10" ]]; then
@@ -7063,7 +7143,7 @@ cmd_wizard() {
                 fi
                 ;;
             *)
-                log_warn "Invalid wizard option: '$choice' (enter 0..12)."
+                log_warn "Invalid wizard option: '$choice' (enter 0..13)."
                 ;;
         esac
     done
@@ -7091,6 +7171,7 @@ main() {
         status)             cmd_status ;;
         logs)               cmd_logs ;;
         url)                cmd_url ;;
+        chat|ui|open)       cmd_chat ;;
         stats|monitor|top)  cmd_stats ;;
         test-tools)         cmd_test_tools ;;
         bench|benchmark)    cmd_bench ;;

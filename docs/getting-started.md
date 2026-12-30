@@ -78,7 +78,8 @@ Or run any step directly:
 bash bootstrap.sh env        # 1. Termux base, PRoot Ubuntu, AI harnesses & AcodeX
 bash bootstrap.sh git work   # 2. Isolated Git, SSH key & GitHub CLI profile
 bash bootstrap.sh llm up     # 3. Optional offline llama.cpp router server
-bash bootstrap.sh dev        # 4. Launch AcodeX + PRoot Ubuntu workspace
+bash bootstrap.sh chat       # 4. Open built-in Llama Chat UI in phone browser
+bash bootstrap.sh dev        # 5. Launch AcodeX + PRoot Ubuntu workspace
 bash bootstrap.sh status     # Quick read-only check of host tools
 ```
 
@@ -148,6 +149,12 @@ bash bootstrap.sh llm up
 ```
 
 This sets up `$LLAMA_WORKDIR` (default `~/llama-local`), installs `llama-cpp` plus Vulkan/OpenCL packages, installs the global `llm-server` command, downloads a default GGUF model if `models/` is empty, and starts the router at `http://127.0.0.1:8080/v1`.
+
+To test your local model in your phone browser right away (using `llama-server`'s built-in Llama Chat UI—no extra web app needed):
+
+```bash
+bash bootstrap.sh chat
+```
 
 See [Local LLM Server](local-llm.md) for benchmarking, profiles, and syncing local models to Pi.
 

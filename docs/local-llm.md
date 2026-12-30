@@ -21,6 +21,7 @@ $LLAMA_WORKDIR/                 # Default: ~/llama-local
     ├── models.ini.example      # Example presets (starts with [*], no version = 1)
     ├── models.ini              # Optional active presets (--models-preset when non-empty)
     ├── hf_token                # Optional saved HF read-only token (chmod 600)
+    ├── webui.json              # Optional Llama Chat defaults (--ui-config-file if present)
     └── pi-models-snippet.json  # Auto-generated Pi Coding Agent provider snippet
 ```
 
@@ -61,6 +62,7 @@ llm-server test-tools
 | `remove \| rm <id> [-y\|--yes]` | Unloads if loaded, confirms deletion, deletes the `.gguf`, reloads router, and refreshes Pi snippet. |
 | `rescan` | Calls `GET /models?reload=1` and regenerates `pi-models-snippet.json`. |
 | `start \| stop [--release-wake-lock] \| restart \| status \| logs \| url` | Lifecycle management. `stop` preserves Termux's wake-lock for other active tabs unless `--release-wake-lock` is passed; `url` prints `http://<host>:<port>/v1`. |
+| `chat \| ui \| open [-y\|--yes]` | Opens `llama-server`'s built-in **Llama Chat** web UI in your phone browser (`termux-open-url`, with fallback URL output). Prompts to start the router if stopped (or auto-starts with `-y`). |
 | `stats \| monitor \| top [--watch\|-w]` | Live CPU%, RSS RAM, device memory, loaded model, context/KV cache usage, slot activity, and token totals + tok/s (`--interval <sec>`, default `2`). |
 | `test-tools [<id>]` | Sends a dummy OpenAI `tools` request to `/v1/chat/completions` and verifies HTTP `200`. |
 | `bench \| benchmark [--model <id>] [--mode quick\|deep]` | Runs `llama-bench -o json` across CPU, Vulkan (`ub=128` default / `no-idot` / `no-f16`), and OpenCL (`--mode deep` also sweeps `-ngl 16`, `no-cm`, `-fa off`, and KV `q8_0`); smoke-tests winners with real chat/tool calling; saves JSON report in `logs/`; offers to save/update/apply a profile. |
@@ -96,6 +98,7 @@ llm-server test-tools
 | `--api-key <key>` | `LLAMA_API_KEY` | — | Protect router HTTP endpoints with Bearer auth |
 | `--extra-args "<flags>"` | `LLAMA_EXTRA_ARGS` | — | Extra raw flags passed to `llama-server` |
 | `--no-autoload` / `--no-metrics` | `LLAMA_NO_AUTOLOAD` / `LLAMA_NO_METRICS` | `0` | Manual model loading / disable `/metrics` |
+| `--no-ui, --no-webui` / `--ui, --webui` | `LLAMA_NO_UI` | `0` | Disable (`1`) or explicitly enable (`0`) the built-in Llama Chat browser UI |
 | `--foreground` | `LLAMA_FOREGROUND` | `0` | Attach router to terminal |
 | `--hf-token-file <path>` | `HF_TOKEN` / `HF_ENDPOINT` | `$LLAMA_WORKDIR/config/hf_token` | Hugging Face auth and endpoint override |
 | `-y, --yes` | — | `0` | Skip interactive prompts |
@@ -128,6 +131,22 @@ Measured on a real unrooted Android device using `llm-server bench` (`p=128 n=32
 - **Watchdog resets (`ErrorDeviceLost`):** Default `ubatch-size=512` can trip Adreno's `kgsl` watchdog on long submits. Prefer `--ubatch-size 128 --batch-size 256` (applied automatically by `bench`).
 - **OpenCL (`opencl-vendor-driver`)** may print `ggml_opencl: platform IDs not available.` on Android 17 because Bionic blocks `dlopen` of `/vendor/lib64/libOpenCL_adreno.so` from the default namespace.
 - **Package conflict:** Do **not** install `vulkan-loader-generic` or `mesa-vulkan-icd-freedreno` alongside `vulkan-loader-android`.
+
+---
+
+## Browser Chat UI (Llama Chat)
+
+`llama-server` already bundles **Llama Chat** (no Streamlit, Python wheels, or extra server process needed), served right from the router at `http://127.0.0.1:8080`.
+
+```bash
+bash bootstrap.sh chat       # or: llm-server chat  (aliases: ui, open)
+```
+
+- **Auto-start prompt:** If the router isn't running yet, `chat` offers to start it and waits for `/health` before opening your browser (pass `-y` to start non-interactively).
+- **Model testing:** Switch between downloaded `.gguf` models, chat with streaming output, and verify reasoning/tool responses directly on your phone.
+- **API key protection:** If `LLAMA_API_KEY` is configured, `chat` prints a reminder (**never the key itself**) to paste your key into Llama Chat Settings after the page opens.
+- **Optional UI defaults:** If `$LLAMA_WORKDIR/config/webui.json` exists and is non-empty, `llama-termux.sh` passes `--ui-config-file` automatically.
+- **Headless API-only mode:** Start with `--no-ui` (or `LLAMA_NO_UI=1`) to pass `--no-webui` and disable the browser UI.
 
 ---
 

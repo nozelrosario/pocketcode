@@ -24,7 +24,7 @@ flowchart TB
         PiT["Pi Coding Agent (pi)"]
         Axs["AcodeX Server (axs :8767)"]
         GitW["Multi-Profile Git + gh Router"]
-        LLM["llama-server Router (:8080)<br/>Vulkan / OpenCL / CPU"]
+        LLM["llama-server Router (:8080)<br/>Vulkan / OpenCL / CPU + Llama Chat UI"]
     end
 
     subgraph PRoot["PRoot Ubuntu (glibc)"]
@@ -76,6 +76,7 @@ Or jump straight to any module:
 bash bootstrap.sh env                   # Set up Termux, PRoot Ubuntu, AI harnesses & AcodeX
 bash bootstrap.sh git work              # Create an isolated Git, SSH & gh profile named 'work'
 bash bootstrap.sh llm up                # Set up isolated llama.cpp router & download a model
+bash bootstrap.sh chat                  # Open built-in Llama Chat UI in your phone browser
 bash bootstrap.sh dev                   # Start AcodeX (axs) and open PRoot Ubuntu
 bash bootstrap.sh status                # Quick read-only check of installed host tools
 ```
@@ -86,11 +87,11 @@ bash bootstrap.sh status                # Quick read-only check of installed hos
 
 | Module | Script | What It Solves | Guide |
 | :--- | :--- | :--- | :--- |
-| **Launcher** | [bootstrap.sh](bootstrap.sh) | Thin interactive menu & CLI router (`env`, `git`, `llm`, `dev`, `status`). | [Getting Started](docs/getting-started.md) |
+| **Launcher** | [bootstrap.sh](bootstrap.sh) | Thin interactive menu & CLI router (`env`, `git`, `llm`, `chat`, `dev`, `status`). | [Getting Started](docs/getting-started.md) |
 | **Dev Workspace & AI Harnesses** | [scripts/setup-dev.sh](scripts/setup-dev.sh) | Idempotent installer & live status audit for Termux base deps, PRoot Ubuntu, **Antigravity CLI (`agy`)**, **Claude CLI (`claude`)**, **Pi (`pi`)**, **AcodeX (`axs`)**, and `~/dev-start.sh`. | [AI Harnesses](docs/ai-harnesses.md) |
 | **Dev Session Launcher** | [scripts/dev-start.sh](scripts/dev-start.sh) | Keeps Termux CPU wake-lock alive, starts `axs` on port `8767`, and drops you straight into PRoot Ubuntu at `/sdcard/Projects`. | [Getting Started](docs/getting-started.md) |
 | **Multi-Profile Git & `gh`** | [scripts/add-git-profile.sh](scripts/add-git-profile.sh) | Scoped project folders, per-profile Ed25519 SSH keys, `includeIf` Git configs, and automatic directory/remote routing for `gh`. | [Git & GitHub Profiles](docs/git-and-github-profiles.md) |
-| **Local LLM Router (Offline Fallback)** | [scripts/llama-termux.sh](scripts/llama-termux.sh) | Self-contained `llama.cpp` router (`--models-dir`, `--models-max 1`, `--jinja`), Vulkan/OpenCL/CPU fallback, HF downloader, realtime `stats`, Profile Composer, `bench`, and Pi sync. | [Local LLM Server](docs/local-llm.md) |
+| **Local LLM Router (Offline Fallback)** | [scripts/llama-termux.sh](scripts/llama-termux.sh) | Self-contained `llama.cpp` router (`--models-dir`, `--models-max 1`, `--jinja`), built-in Llama Chat browser UI (`chat`), Vulkan/OpenCL/CPU fallback, HF downloader, realtime `stats`, Profile Composer, `bench`, and Pi sync. | [Local LLM Server](docs/local-llm.md) |
 
 Every script stays **standalone**—you can run `bash scripts/llama-termux.sh up` or `bash scripts/add-git-profile.sh personal` on its own without touching the rest of the toolkit.
 
@@ -101,7 +102,7 @@ Every script stays **standalone**—you can run `bash scripts/llama-termux.sh up
 1. **Bootstrap once:** `bash bootstrap.sh env` detects what is already installed across both Termux and PRoot Ubuntu, lets you pick `agy`, `claude`, and/or `pi`, skips existing setups by default, and sets up the `dev` alias.
 2. **Separate your identities:** `bash bootstrap.sh git personal` (and `work`) creates `/sdcard/Projects/<profile>`, generates a dedicated Ed25519 SSH key, configures Git `includeIf`, and wires up `gh` auto-routing plus a `gh-<profile>` shortcut.
 3. **Open your workspace:** Run `dev` (or `dev /sdcard/Projects/work`) to start the AcodeX backend (`axs` on `:8767`) and enter PRoot Ubuntu ready to code alongside Acode.
-4. **Stay coding offline:** Run `bash bootstrap.sh llm up` to deploy a local `llama-server` router (plus the global `llm-server` command), benchmark Vulkan vs CPU on your phone, and sync local models straight into Pi.
+4. **Stay coding offline:** Run `bash bootstrap.sh llm up` to deploy a local `llama-server` router (plus the global `llm-server` command), run `bash bootstrap.sh chat` to test models right in your phone browser via the built-in Llama Chat UI, benchmark Vulkan vs CPU, and sync local models straight into Pi.
 
 ---
 
