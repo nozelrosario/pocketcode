@@ -75,13 +75,16 @@ bash bootstrap.sh
 Or run any step directly:
 
 ```bash
-bash bootstrap.sh env        # 1. Termux base, PRoot Ubuntu, AI harnesses & AcodeX
-bash bootstrap.sh git work   # 2. Isolated Git, SSH key & GitHub CLI profile
-bash bootstrap.sh llm up     # 3. Optional offline llama.cpp router server
-bash bootstrap.sh chat       # 4. Open built-in Llama Chat UI in phone browser
-bash bootstrap.sh dev        # 5. Launch AcodeX + PRoot Ubuntu workspace
-bash bootstrap.sh status     # Quick read-only check of host tools
+bash bootstrap.sh install-cli # Optional: install global `pocketcode` command (or `uninstall-cli`)
+bash bootstrap.sh env         # 1. Termux base, PRoot Ubuntu, AI harnesses & AcodeX
+bash bootstrap.sh git work    # 2. Isolated Git, SSH key & GitHub CLI profile
+bash bootstrap.sh llm up      # 3. Optional offline llama.cpp router server
+bash bootstrap.sh chat        # 4. Open built-in Llama Chat UI in phone browser
+bash bootstrap.sh dev         # 5. Launch AcodeX + PRoot Ubuntu workspace
+bash bootstrap.sh status      # Quick read-only check of host tools
 ```
+
+> Once `install-cli` runs, you can call `pocketcode env`, `pocketcode chat`, `pocketcode llm ...`, etc. from any directory (just like `dev`, `add-git-profile`, `gh-<profile>`, and `llm-server`).
 
 ---
 

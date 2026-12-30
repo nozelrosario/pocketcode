@@ -73,6 +73,7 @@ bash bootstrap.sh
 Or jump straight to any module:
 
 ```bash
+bash bootstrap.sh install-cli           # Optional: install global 'pocketcode' command
 bash bootstrap.sh env                   # Set up Termux, PRoot Ubuntu, AI harnesses & AcodeX
 bash bootstrap.sh git work              # Create an isolated Git, SSH & gh profile named 'work'
 bash bootstrap.sh llm up                # Set up isolated llama.cpp router & download a model
@@ -87,7 +88,7 @@ bash bootstrap.sh status                # Quick read-only check of installed hos
 
 | Module | Script | What It Solves | Guide |
 | :--- | :--- | :--- | :--- |
-| **Launcher** | [bootstrap.sh](bootstrap.sh) | Thin interactive menu & CLI router (`env`, `git`, `llm`, `chat`, `dev`, `status`). | [Getting Started](docs/getting-started.md) |
+| **Launcher** | [bootstrap.sh](bootstrap.sh) | Thin interactive menu, CLI router (`env`, `git`, `llm`, `chat`, `dev`, `status`), and optional global `pocketcode` command (`install-cli` / `uninstall-cli`). | [Getting Started](docs/getting-started.md) |
 | **Dev Workspace & AI Harnesses** | [scripts/setup-dev.sh](scripts/setup-dev.sh) | Idempotent installer & live status audit for Termux base deps, PRoot Ubuntu, **Antigravity CLI (`agy`)**, **Claude CLI (`claude`)**, **Pi (`pi`)**, **AcodeX (`axs`)**, and `~/dev-start.sh`. | [AI Harnesses](docs/ai-harnesses.md) |
 | **Dev Session Launcher** | [scripts/dev-start.sh](scripts/dev-start.sh) | Keeps Termux CPU wake-lock alive, starts `axs` on port `8767`, and drops you straight into PRoot Ubuntu at `/sdcard/Projects`. | [Getting Started](docs/getting-started.md) |
 | **Multi-Profile Git & `gh`** | [scripts/add-git-profile.sh](scripts/add-git-profile.sh) | Scoped project folders, per-profile Ed25519 SSH keys, `includeIf` Git configs, and automatic directory/remote routing for `gh`. | [Git & GitHub Profiles](docs/git-and-github-profiles.md) |
