@@ -59,7 +59,7 @@ llm-server test-tools
 | `models \| list` | Shows Model ID, live status (`loaded`, `loading`, `unloaded`, `stopped`), and disk size. |
 | `load \| use \| switch [<id>] [--profile <name>]` | Pre-loads/switches a model via `POST /models/load`. Optionally applies a built-in/custom profile to `[<id>]` in `models.ini` and reloads cleanly. |
 | `unload [<id> \| --all]` | Unloads one model or all loaded models via `POST /models/unload` to free RAM immediately. |
-| `remove \| rm <id> [-y\|--yes]` | Unloads if loaded, confirms deletion, deletes the `.gguf`, reloads router, and refreshes Pi snippet. |
+| `remove \| rm [<id>] [-y\|--yes]` | Shows an interactive picker if `<id>` is omitted (including partial `*.part` downloads). Unloads if loaded, confirms deletion, deletes the `.gguf` (plus matching `.part` and stale `[<id>]` section in `config/models.ini`), reloads router, and refreshes Pi snippet. Also available as wizard option `14`. |
 | `rescan` | Calls `GET /models?reload=1` and regenerates `pi-models-snippet.json`. |
 | `start \| stop [--release-wake-lock] \| restart \| status \| logs \| url` | Lifecycle management. `stop` preserves Termux's wake-lock for other active tabs unless `--release-wake-lock` is passed; `url` prints `http://<host>:<port>/v1`. |
 | `chat \| ui \| open [-y\|--yes]` | Opens `llama-server`'s built-in **Llama Chat** web UI in your phone browser (`termux-open-url`, with fallback URL output). Prompts to start the router if stopped (or auto-starts with `-y`). |

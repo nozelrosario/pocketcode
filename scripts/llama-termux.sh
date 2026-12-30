@@ -489,8 +489,9 @@ ${BOLD}COMMANDS:${NC}
       Load or switch to a model via POST /models/load (interactive menu if omitted).
   unload [<model-id> | --all]
       Unload one model or all loaded models via POST /models/unload to free RAM.
-  remove | rm <model-id> [-y|--yes]
-      Unload if active, delete the GGUF file from models/, reload router, and update Pi config.
+  remove | rm [<model-id>] [-y|--yes]
+      Interactive picker if omitted. Unloads if active, deletes the GGUF file
+      (plus matching .part and stale models.ini section), reloads router & Pi config.
   rescan
       Trigger GET /models?reload=1 and regenerate pi-models-snippet.json.
   start | stop [--release-wake-lock] | restart | status | logs [-f] [-n <lines>] | url
@@ -2053,6 +2054,11 @@ list_local_gguf_files() {
     find "$MODELS_DIR" -maxdepth 3 -type f -name '*.gguf' ! -name '*.part' | sort
 }
 
+list_partial_downloads() {
+    [[ -d "$MODELS_DIR" ]] || return 0
+    find "$MODELS_DIR" -maxdepth 3 -type f -name '*.part' | sort
+}
+
 count_local_gguf_files() {
     list_local_gguf_files | wc -l | tr -d '[:space:]'
 }
@@ -2972,19 +2978,117 @@ cmd_remove() {
     init_workdir
 
     local query="${POSITIONAL_ARGS[0]:-}"
-    if [[ -z "$query" ]]; then
-        log_error "Missing required argument: ./${SCRIPT_NAME} remove <model-id>"
-        exit 1
-    fi
-
     local live_id=""
     local live_status=""
     local target_file=""
-
+    local models_json=""
+    local router_up="0"
     if is_router_running; then
+        router_up="1"
+        models_json="$(api_get "/models" 2>/dev/null || true)"
+    fi
+
+    if [[ -z "$query" ]]; then
+        if [[ ! -t 0 ]]; then
+            log_error "Missing required argument: ./${SCRIPT_NAME} remove <model-id>"
+            exit 1
+        fi
+
+        local pick_types=()
+        local pick_paths=()
+        local pick_ids=()
+        local pick_statuses=()
+        local f rel sz st matched_id
+
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            rel="${f#"$MODELS_DIR"/}"
+            matched_id=""
+            st=""
+            if [[ "$router_up" == "1" ]] && [[ -n "$models_json" ]]; then
+                matched_id="$(jq -r --arg stem "${rel%.gguf}" --arg base "$(basename "${rel%.gguf}")" '
+                    .data[]? | select(.id == $stem or .id == $base) | .id
+                ' <<<"$models_json" 2>/dev/null | head -n1 || true)"
+                if [[ -n "$matched_id" ]]; then
+                    st="$(jq -r --arg id "$matched_id" '
+                        .data[]? | select(.id == $id) | (.status.value // .status // "")
+                    ' <<<"$models_json" 2>/dev/null | head -n1 || true)"
+                fi
+            fi
+            pick_types+=("gguf")
+            pick_paths+=("$f")
+            pick_ids+=("${matched_id:-${rel%.gguf}}")
+            pick_statuses+=("${st:-}")
+        done < <(list_local_gguf_files)
+
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            pick_types+=("part")
+            pick_paths+=("$f")
+            pick_ids+=("${f#"$MODELS_DIR"/}")
+            pick_statuses+=("partial")
+        done < <(list_partial_downloads)
+
+        if (( ${#pick_paths[@]} == 0 )); then
+            log_info "No downloaded models or partial downloads found in $MODELS_DIR."
+            return 0
+        fi
+
+        ui_header "Remove Model / Cleanup" "$(pretty_path "$MODELS_DIR")"
+        local idx
+        for (( idx = 0; idx < ${#pick_paths[@]}; idx++ )); do
+            rel="${pick_paths[$idx]#"$MODELS_DIR"/}"
+            sz="$(format_bytes "$(file_size_bytes "${pick_paths[$idx]}")")"
+            local note="$sz"
+            if [[ -n "${pick_statuses[$idx]}" ]]; then
+                note="${sz} · ${pick_statuses[$idx]}"
+            fi
+            ui_menu_item "$((idx + 1))" "$rel" "$note"
+        done
+        ui_menu_item "0" "Cancel"
+        ui_footer
+
+        local pick=""
+        while true; do
+            read -r -p "Select item to delete [0-${#pick_paths[@]}, def 0]: " pick || true
+            pick="${pick:-0}"
+            if [[ "$pick" == "0" || "${pick,,}" == "q" || "${pick,,}" == "b" || "${pick,,}" == "back" ]]; then
+                log_info "Removal cancelled."
+                return 0
+            fi
+            if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= ${#pick_paths[@]} )); then
+                break
+            fi
+            printf 'Please enter a number between 0 and %d.\n' "${#pick_paths[@]}" >&2
+        done
+
+        local sel_idx=$(( pick - 1 ))
+        target_file="${pick_paths[$sel_idx]}"
+        if [[ "${pick_types[$sel_idx]}" == "part" ]]; then
+            local abs_models_p abs_part
+            abs_models_p="$(cd "$MODELS_DIR" && pwd -P)"
+            abs_part="$(cd "$(dirname "$target_file")" && pwd -P)/$(basename "$target_file")"
+            if [[ "$abs_part" != "${abs_models_p}/"* ]]; then
+                log_error "Refusing to delete file outside $MODELS_DIR: $abs_part"
+                exit 1
+            fi
+            local part_sz
+            part_sz="$(format_bytes "$(file_size_bytes "$abs_part")")"
+            if ! confirm_action "Delete partial download '${abs_part}' (${part_sz})?"; then
+                log_info "Removal cancelled."
+                return 0
+            fi
+            rm -f "$abs_part"
+            log_success "Removed partial download: $abs_part"
+            return 0
+        fi
+
+        if [[ "$router_up" == "1" ]]; then
+            live_id="${pick_ids[$sel_idx]}"
+            live_status="${pick_statuses[$sel_idx]}"
+        fi
+    elif [[ "$router_up" == "1" ]]; then
         live_id="$(resolve_live_model_id "$query")"
-        local models_json
-        models_json="$(api_get "/models")"
         live_status="$(jq -r --arg id "$live_id" '.data[]? | select(.id == $id) | (.status.value // .status // "")' <<<"$models_json")"
 
         # Try extracting exact model path from preset or args first, then fallback to models/ filename
@@ -3024,6 +3128,42 @@ cmd_remove() {
         done
 
         if (( ${#matches[@]} == 0 )); then
+            # Allow removing a partial download directly by name/substring too
+            local pmatches=()
+            while IFS= read -r f; do
+                [[ -n "$f" ]] || continue
+                local prel="${f#"$MODELS_DIR"/}"
+                if [[ "$prel" == "$query" ]] || [[ "${prel%.part}" == "$query" ]]; then
+                    pmatches=("$f")
+                    break
+                elif [[ "${prel,,}" == *"$q_lower"* ]]; then
+                    pmatches+=("$f")
+                fi
+            done < <(list_partial_downloads)
+
+            if (( ${#pmatches[@]} == 1 )); then
+                local abs_models_pm abs_pm
+                abs_models_pm="$(cd "$MODELS_DIR" && pwd -P)"
+                abs_pm="$(cd "$(dirname "${pmatches[0]}")" && pwd -P)/$(basename "${pmatches[0]}")"
+                if [[ "$abs_pm" != "${abs_models_pm}/"* ]]; then
+                    log_error "Refusing to delete file outside $MODELS_DIR: $abs_pm"
+                    exit 1
+                fi
+                local pm_sz
+                pm_sz="$(format_bytes "$(file_size_bytes "$abs_pm")")"
+                if ! confirm_action "Delete partial download '${abs_pm}' (${pm_sz})?"; then
+                    log_info "Removal cancelled."
+                    return 0
+                fi
+                rm -f "$abs_pm"
+                log_success "Removed partial download: $abs_pm"
+                return 0
+            elif (( ${#pmatches[@]} > 1 )); then
+                log_error "Ambiguous pattern '$query' matched multiple partial downloads:"
+                printf '  - %s\n' "${pmatches[@]}" >&2
+                exit 1
+            fi
+
             log_error "No local GGUF file matched '$query' in $MODELS_DIR."
             exit 1
         elif (( ${#matches[@]} > 1 )); then
@@ -3054,7 +3194,7 @@ cmd_remove() {
         return 0
     fi
 
-    if is_router_running && [[ -n "$live_id" ]] && [[ "$live_status" == "loaded" || "$live_status" == "loading" ]]; then
+    if [[ "$router_up" == "1" ]] && [[ -n "$live_id" ]] && [[ "$live_status" == "loaded" || "$live_status" == "loading" ]]; then
         log_info "Unloading '${live_id}' before removal..."
         local payload resp http_code
         payload="$(jq -nc --arg m "$live_id" '{model: $m}')"
@@ -3068,7 +3208,43 @@ cmd_remove() {
     rm -f "$abs_target"
     log_success "Removed model file: $abs_target"
 
-    if is_router_running; then
+    # Clean up matching leftover .part download if present
+    local matching_part="${abs_target}.part"
+    if [[ -f "$matching_part" ]]; then
+        local part_bytes_str
+        part_bytes_str="$(format_bytes "$(file_size_bytes "$matching_part")")"
+        if confirm_action "Also delete matching partial download '${matching_part}' (${part_bytes_str})?"; then
+            rm -f "$matching_part"
+            log_success "Removed partial download: $matching_part"
+        fi
+    fi
+
+    # Clean up stale per-model section in config/models.ini (never touches [*])
+    if [[ -f "$MODELS_INI_FILE" ]] && [[ -s "$MODELS_INI_FILE" ]]; then
+        local rel_stem base_stem cand
+        rel_stem="${abs_target#"$abs_models"/}"
+        rel_stem="${rel_stem%.gguf}"
+        base_stem="$(basename "$rel_stem")"
+        local seen_secs=()
+        for cand in "${live_id:-}" "$rel_stem" "$base_stem"; do
+            [[ -n "$cand" && "$cand" != "*" ]] || continue
+            local dup="0" s
+            for s in ${seen_secs[@]+"${seen_secs[@]}"}; do
+                [[ "$s" == "$cand" ]] && dup="1"
+            done
+            [[ "$dup" == "1" ]] && continue
+            seen_secs+=("$cand")
+            if grep -qxF "[${cand}]" "$MODELS_INI_FILE" 2>/dev/null; then
+                if confirm_action "Also remove stale [${cand}] preset from $(pretty_path "$MODELS_INI_FILE")?"; then
+                    if remove_models_ini_section "$cand"; then
+                        log_success "Removed [${cand}] section from $MODELS_INI_FILE"
+                    fi
+                fi
+            fi
+        done
+    fi
+
+    if [[ "$router_up" == "1" ]]; then
         reload_router_models || true
     else
         generate_pi_snippet
@@ -3557,6 +3733,43 @@ upsert_models_ini_section() {
 
     rm -f "$new_sec_file" "$rest_file"
     mv -f "$tmp_ini" "$MODELS_INI_FILE"
+}
+
+remove_models_ini_section() {
+    local section_name="$1"
+    [[ -n "$section_name" && "$section_name" != "*" ]] || return 1
+    [[ -f "$MODELS_INI_FILE" && -s "$MODELS_INI_FILE" ]] || return 1
+
+    local tmp_ini="${MODELS_INI_FILE}.rm.$$"
+    local removed_flag="${MODELS_INI_FILE}.rmflag.$$"
+    rm -f "$removed_flag"
+
+    awk -v target="[${section_name}]" -v flag="$removed_flag" '
+        BEGIN { skip=0; found=0 }
+        {
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                if (line == target) {
+                    skip=1;
+                    found=1;
+                    next;
+                } else {
+                    skip=0;
+                }
+            }
+            if (!skip) print $0;
+        }
+        END { if (found) print "1" > flag }
+    ' "$MODELS_INI_FILE" | awk 'NF { blank=0; print; next } { if (!blank) print; blank=1 }' > "$tmp_ini"
+
+    if [[ -f "$removed_flag" ]]; then
+        rm -f "$removed_flag"
+        mv -f "$tmp_ini" "$MODELS_INI_FILE"
+        return 0
+    fi
+    rm -f "$tmp_ini" "$removed_flag"
+    return 1
 }
 
 apply_profile_runtime_overrides() {
@@ -7056,6 +7269,7 @@ run_wizard_subshell_action() {
             10) SUB_WATCH="1"; cmd_stats ;;
             12) cmd_bench ;;
             13) cmd_chat ;;
+            14) cmd_remove ;;
         esac
     )
     rc=$?
@@ -7110,6 +7324,7 @@ cmd_wizard() {
         ui_menu_item "11" "Profiles & Composer (profile)"
         ui_menu_item "12" "Benchmark Backends (bench)"
         ui_menu_item "13" "Open Chat UI in Browser (chat)"
+        ui_menu_item "14" "Remove Model / Cleanup (remove)"
         ui_menu_item "0" "Exit"
         ui_footer
 
@@ -7119,7 +7334,7 @@ cmd_wizard() {
         fi
 
         local choice=""
-        if ! read -r -p "Action [0-13, def ${def_act}]: " choice; then
+        if ! read -r -p "Action [0-14, def ${def_act}]: " choice; then
             printf '\n'
             rm -f "$wiz_wd_file"
             return 0
@@ -7135,7 +7350,7 @@ cmd_wizard() {
             11)
                 cmd_profile "wizard"
                 ;;
-            1|2|3|4|5|6|7|8|9|10|12|13)
+            1|2|3|4|5|6|7|8|9|10|12|13|14)
                 local wrc=0
                 run_wizard_subshell_action "$choice" "$wiz_wd_file" || wrc=$?
                 if [[ "$choice" != "10" ]]; then
@@ -7143,7 +7358,7 @@ cmd_wizard() {
                 fi
                 ;;
             *)
-                log_warn "Invalid wizard option: '$choice' (enter 0..13)."
+                log_warn "Invalid wizard option: '$choice' (enter 0..14)."
                 ;;
         esac
     done
