@@ -489,8 +489,9 @@ ${BOLD}COMMANDS:${NC}
       (mmproj-*.gguf), prompts interactively (or auto-downloads with --mmproj), and links in models.ini.
   models | list
       List discovered models with live status (loaded/loading/unloaded) and disk size.
-  load | use | switch [<model-id>]
+  load | use | switch [<model-id>] [--profile <name>] [--mmproj | --no-mmproj]
       Load or switch to a model via POST /models/load (interactive menu if omitted).
+      If a vision projector exists on disk, prompts to load with or without vision.
   unload [<model-id> | --all]
       Unload one model or all loaded models via POST /models/unload to free RAM.
   remove | rm [<model-id>] [-y|--yes]
@@ -554,8 +555,8 @@ ${BOLD}GLOBAL OPTIONS (env overrides in parentheses):${NC}
   --pi-target <target>   auto | termux | proot | all (LLAMA_PI_TARGET, default: ${DEFAULT_PI_TARGET})
   --sync-pi              Sync updated models to Pi models.json after up/pull/rescan/remove
   --hf-token-file <path> Read Hugging Face token from file (default: \$LLAMA_WORKDIR/config/hf_token)
-  --mmproj               Auto-download & link vision projector during pull
-  --no-mmproj            Skip vision projector prompt/download during pull
+  --mmproj               Auto-download & link vision projector on pull, or force vision on load
+  --no-mmproj            Skip vision projector on pull, or load text-only (no vision) on load
   --mmproj-file <file>   Specific mmproj-*.gguf file to download during pull/vision enable
   -y, --yes              Skip interactive wizard/confirmation prompts
 
@@ -2974,6 +2975,9 @@ cmd_load() {
 
     local target_model="$model_id"
     local chosen_profile="$PROFILE"
+    local mm_changed="0"
+    local did_restart="0"
+    local did_reload="0"
 
     if [[ -n "$chosen_profile" ]]; then
         if ! profile_exists "$chosen_profile"; then
@@ -3062,7 +3066,85 @@ cmd_load() {
                 api_post_json "/models/unload" "$upayload" 30 >/dev/null || true
             fi
             reload_router_models || true
+            did_reload="1"
         fi
+        [[ "${do_restart:-0}" == "1" ]] && did_restart="1"
+    fi
+
+    # Optional per-load vision (mmproj) toggle when a projector exists locally
+    local mm_info=""
+    mm_info="$(resolve_available_mmproj_for_model "$target_model" || true)"
+    if [[ -n "$mm_info" ]]; then
+        local mm_state="${mm_info%%$'\t'*}"
+        local mm_path="${mm_info#*$'\t'}"
+        local mm_sz=""
+        mm_sz="$(format_bytes "$(file_size_bytes "$mm_path")")"
+        local want_vision=""
+        if [[ "$SUB_MMPROJ_MODE" == "yes" ]]; then
+            want_vision="1"
+        elif [[ "$SUB_MMPROJ_MODE" == "no" ]]; then
+            want_vision="0"
+        elif [[ -t 0 ]] && [[ "$SUB_YES" != "1" ]]; then
+            local v_ans="" v_def="n" v_hint="[y/N]"
+            if [[ "$mm_state" == "active" ]]; then
+                v_def="y"
+                v_hint="[Y/n]"
+            fi
+            read -r -p "Load vision projector (${mm_sz}) for '${target_model}'? ${v_hint}: " v_ans || true
+            v_ans="${v_ans:-$v_def}"
+            if [[ "${v_ans,,}" =~ ^(y|yes)$ ]]; then
+                want_vision="1"
+            else
+                want_vision="0"
+            fi
+        else
+            [[ "$mm_state" == "active" ]] && want_vision="1" || want_vision="0"
+        fi
+
+        if [[ "$want_vision" == "1" ]] && [[ "$mm_state" != "active" ]]; then
+            set_models_ini_key "$target_model" "mmproj" "$mm_path"
+            remove_models_ini_meta_comment "$target_model" "mmproj" || true
+            mm_changed="1"
+            log_info "Enabled vision for '${target_model}' (${mm_sz})."
+        elif [[ "$want_vision" == "0" ]] && [[ "$mm_state" == "active" ]]; then
+            set_models_ini_meta_comment "$target_model" "mmproj" "$mm_path"
+            remove_models_ini_key "$target_model" "mmproj" || true
+            mm_changed="1"
+            log_info "Disabled vision for '${target_model}' (text-only load; projector kept at $(pretty_path "$mm_path"))."
+        fi
+
+        if [[ "$mm_changed" == "1" ]] && [[ "$did_restart" != "1" ]]; then
+            read_router_env
+            if [[ "$ENVFILE_PRESET_ACTIVE" != "1" ]]; then
+                log_warn "Running router was started without --models-preset; restart required to apply vision change."
+                local v_restart="0"
+                if [[ "$SUB_YES" == "1" ]]; then
+                    v_restart="1"
+                elif [[ -t 0 ]]; then
+                    local vr_ans=""
+                    read -r -p "Restart router now to apply vision setting? [Y/n]: " vr_ans || true
+                    vr_ans="${vr_ans:-y}"
+                    [[ "${vr_ans,,}" =~ ^(y|yes)$ ]] && v_restart="1"
+                fi
+                if [[ "$v_restart" == "1" ]]; then
+                    stop_router 1
+                    ensure_runtime_prereqs
+                    start_router
+                fi
+            else
+                local cur_st=""
+                cur_st="$(api_get "/models" | jq -r --arg id "$target_model" '.data[]? | select(.id == $id) | (.status.value // .status // "")' 2>/dev/null || true)"
+                if [[ "$cur_st" == "loaded" || "$cur_st" == "loading" ]]; then
+                    log_info "Unloading '${target_model}' so updated vision setting takes effect..."
+                    local v_upayload
+                    v_upayload="$(jq -nc --arg m "$target_model" '{model: $m}')"
+                    api_post_json "/models/unload" "$v_upayload" 30 >/dev/null || true
+                fi
+                reload_router_models || true
+            fi
+        fi
+    elif [[ "$SUB_MMPROJ_MODE" == "yes" ]]; then
+        log_warn "No local vision projector found for '${target_model}'. Run './${SCRIPT_NAME} vision enable ${target_model}' first."
     fi
 
     log_info "Loading model '${model_id}' via POST /models/load (models-max=${MODELS_MAX})..."
@@ -3394,6 +3476,8 @@ cmd_remove() {
     for cand in "${live_id:-}" "$rel_stem" "$base_stem"; do
         [[ -n "$cand" && "$cand" != "*" ]] || continue
         linked_mmproj="$(get_models_ini_key "$cand" "mmproj" 2>/dev/null || true)"
+        [[ -n "$linked_mmproj" ]] && break
+        linked_mmproj="$(get_models_ini_meta_comment "$cand" "mmproj" 2>/dev/null || true)"
         [[ -n "$linked_mmproj" ]] && break
     done
     if [[ -z "$linked_mmproj" ]] && [[ -f "${MMPROJ_DIR}/${base_stem}-mmproj.gguf" ]]; then
@@ -3905,6 +3989,159 @@ remove_models_ini_key() {
     return 0
 }
 
+get_models_ini_meta_comment() {
+    local section="$1"
+    local tag="$2"
+    [[ -f "$MODELS_INI_FILE" ]] || return 0
+    awk -v target="[${section}]" -v want="@${tag}:" '
+        BEGIN { in_sec=0 }
+        {
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                in_sec = (line == target);
+                next;
+            }
+            if (!in_sec || substr(line, 1, 1) != "#") next;
+            sub(/^#[[:space:]]*/, "", line);
+            if (index(line, want) == 1) {
+                val = substr(line, length(want) + 1);
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", val);
+                print val;
+                exit;
+            }
+        }
+    ' "$MODELS_INI_FILE" 2>/dev/null || true
+}
+
+set_models_ini_meta_comment() {
+    local section_name="$1"
+    local tag="$2"
+    local val="$3"
+    init_workdir
+
+    local comment_line="# @${tag}: ${val}"
+    local tmp_ini="${MODELS_INI_FILE}.meta.$$"
+    if [[ ! -f "$MODELS_INI_FILE" ]] || [[ ! -s "$MODELS_INI_FILE" ]]; then
+        {
+            printf '[*]\n'
+            printf 'ctx-size = %s\n' "$CTX"
+            printf 'jinja = true\n'
+            if [[ "$section_name" != "*" ]]; then
+                printf '\n[%s]\n' "$section_name"
+            fi
+            printf '%s\n' "$comment_line"
+        } > "$tmp_ini"
+        mv -f "$tmp_ini" "$MODELS_INI_FILE"
+        return 0
+    fi
+
+    awk -v target="[${section_name}]" -v want="@${tag}:" -v newline="$comment_line" '
+        BEGIN { in_sec=0; found_sec=0; replaced=0 }
+        {
+            raw=$0;
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                if (in_sec && !replaced) {
+                    print newline;
+                    replaced=1;
+                }
+                in_sec = (line == target);
+                if (in_sec) found_sec=1;
+                print raw;
+                next;
+            }
+            if (in_sec && substr(line, 1, 1) == "#") {
+                tmp=line;
+                sub(/^#[[:space:]]*/, "", tmp);
+                if (index(tmp, want) == 1) {
+                    print newline;
+                    replaced=1;
+                    next;
+                }
+            }
+            print raw;
+        }
+        END {
+            if (in_sec && !replaced) {
+                print newline;
+            } else if (!found_sec) {
+                print "";
+                print target;
+                print newline;
+            }
+        }
+    ' "$MODELS_INI_FILE" | awk 'NF { blank=0; print; next } { if (!blank) print; blank=1 }' > "$tmp_ini"
+    mv -f "$tmp_ini" "$MODELS_INI_FILE"
+}
+
+remove_models_ini_meta_comment() {
+    local section_name="$1"
+    local tag="$2"
+    [[ -f "$MODELS_INI_FILE" && -s "$MODELS_INI_FILE" ]] || return 1
+
+    local tmp_ini="${MODELS_INI_FILE}.rmmeta.$$"
+    awk -v target="[${section_name}]" -v want="@${tag}:" '
+        BEGIN { in_sec=0 }
+        {
+            raw=$0;
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                in_sec = (line == target);
+                print raw;
+                next;
+            }
+            if (in_sec && substr(line, 1, 1) == "#") {
+                tmp=line;
+                sub(/^#[[:space:]]*/, "", tmp);
+                if (index(tmp, want) == 1) next;
+            }
+            print raw;
+        }
+    ' "$MODELS_INI_FILE" > "$tmp_ini"
+    mv -f "$tmp_ini" "$MODELS_INI_FILE"
+    return 0
+}
+
+# Prints "<active|saved>\t<abs-path>" when a local projector exists for model_stem
+resolve_available_mmproj_for_model() {
+    local model_stem="$1"
+    local base_stem
+    base_stem="$(basename "${model_stem%.gguf}")"
+    local stem_clean="${model_stem%.gguf}"
+    local cand p
+
+    for cand in "$stem_clean" "$base_stem"; do
+        [[ -n "$cand" && "$cand" != "*" ]] || continue
+        p="$(get_models_ini_key "$cand" "mmproj")"
+        if [[ -n "$p" ]] && [[ -f "$p" ]]; then
+            printf 'active\t%s\n' "$p"
+            return 0
+        fi
+    done
+
+    for cand in "$stem_clean" "$base_stem"; do
+        [[ -n "$cand" && "$cand" != "*" ]] || continue
+        p="$(get_models_ini_meta_comment "$cand" "mmproj")"
+        if [[ -n "$p" ]] && [[ -f "$p" ]]; then
+            printf 'saved\t%s\n' "$p"
+            return 0
+        fi
+    done
+
+    for cand in "$base_stem"; do
+        p="${MMPROJ_DIR}/${cand}-mmproj.gguf"
+        if [[ -f "$p" ]]; then
+            printf 'saved\t%s\n' "$p"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
 get_section_profile_tag() {
     local section="$1"
     [[ -f "$MODELS_INI_FILE" ]] || return 0
@@ -3950,8 +4187,9 @@ upsert_models_ini_section() {
         PROF_MAP["ctx-size"]="$CTX"
     fi
 
-    # Preserve existing vision/mmproj keys when updating a per-model section
+    # Preserve existing vision/mmproj keys and saved @mmproj metadata when updating a per-model section
     local preserved_kv=()
+    local saved_mmproj_meta=""
     if [[ "$section_name" != "*" ]]; then
         local pk pv
         for pk in mmproj mmproj-offload image-min-tokens image-max-tokens; do
@@ -3960,12 +4198,16 @@ upsert_models_ini_section() {
                 preserved_kv+=("${pk} = ${pv}")
             fi
         done
+        saved_mmproj_meta="$(get_models_ini_meta_comment "$section_name" "mmproj")"
     fi
 
     local new_sec_file="${MODELS_INI_FILE}.sec.$$"
     {
         printf '[%s]\n' "$section_name"
         printf '# @profile: %s\n' "$profile_name"
+        if [[ -n "$saved_mmproj_meta" ]]; then
+            printf '# @mmproj: %s\n' "$saved_mmproj_meta"
+        fi
         if [[ -n "${PROF_MAP[backend]:-}" ]]; then
             printf '# @backend: %s\n' "${PROF_MAP[backend]}"
         fi
@@ -6347,19 +6589,26 @@ cmd_vision() {
             printf '  (no .gguf models in %s)\n' "$(pretty_path "$MODELS_DIR")"
             return 0
         fi
-        local rel stem mm_path mm_sz
+        local rel stem mm_info mm_state mm_path mm_sz raw_mm
         for f in "${files[@]}"; do
             rel="${f#"$MODELS_DIR"/}"
             stem="${rel%.gguf}"
-            mm_path="$(get_models_ini_key "$stem" "mmproj")"
-            if [[ -z "$mm_path" ]]; then
-                mm_path="$(get_models_ini_key "$(basename "$stem")" "mmproj")"
+            raw_mm="$(get_models_ini_key "$stem" "mmproj")"
+            if [[ -z "$raw_mm" ]]; then
+                raw_mm="$(get_models_ini_key "$(basename "$stem")" "mmproj")"
             fi
-            if [[ -n "$mm_path" ]] && [[ -f "$mm_path" ]]; then
+            mm_info="$(resolve_available_mmproj_for_model "$stem" || true)"
+            if [[ -n "$mm_info" ]]; then
+                mm_state="${mm_info%%$'\t'*}"
+                mm_path="${mm_info#*$'\t'}"
                 mm_sz="$(format_bytes "$(file_size_bytes "$mm_path")")"
-                printf '  %bON%b  %s\n      %b%s (%s)%b\n' "$GREEN" "$NC" "$stem" "$DIM" "$(pretty_path "$mm_path")" "$mm_sz" "$NC"
-            elif [[ -n "$mm_path" ]]; then
-                printf '  %bBROKEN%b  %s\n      %bmissing: %s%b\n' "$YELLOW" "$NC" "$stem" "$DIM" "$(pretty_path "$mm_path")" "$NC"
+                if [[ "$mm_state" == "active" ]]; then
+                    printf '  %bON%b  %s\n      %b%s (%s)%b\n' "$GREEN" "$NC" "$stem" "$DIM" "$(pretty_path "$mm_path")" "$mm_sz" "$NC"
+                else
+                    printf '  %bOFF%b %s %b(projector cached)%b\n      %b%s (%s)%b\n' "$YELLOW" "$NC" "$stem" "$DIM" "$NC" "$DIM" "$(pretty_path "$mm_path")" "$mm_sz" "$NC"
+                fi
+            elif [[ -n "$raw_mm" ]]; then
+                printf '  %bBROKEN%b  %s\n      %bmissing: %s%b\n' "$YELLOW" "$NC" "$stem" "$DIM" "$(pretty_path "$raw_mm")" "$NC"
             else
                 printf '  %bOFF%b %s\n' "$DIM" "$NC" "$stem"
             fi
@@ -6403,9 +6652,13 @@ cmd_vision() {
         for (( idx = 0; idx < ${#files[@]}; idx++ )); do
             local rel="${files[$idx]#"$MODELS_DIR"/}"
             local stem="${rel%.gguf}"
-            local mm_p state="OFF"
-            mm_p="$(get_models_ini_key "$stem" "mmproj")"
-            [[ -n "$mm_p" && -f "$mm_p" ]] && state="ON"
+            local mm_i state="OFF"
+            mm_i="$(resolve_available_mmproj_for_model "$stem" || true)"
+            if [[ "$mm_i" == active$'\t'* ]]; then
+                state="ON"
+            elif [[ "$mm_i" == saved$'\t'* ]]; then
+                state="OFF (cached)"
+            fi
             ui_menu_item "$((idx + 1))" "$stem" "vision: ${state}"
         done
         ui_menu_item "0" "Cancel"
@@ -6429,8 +6682,9 @@ cmd_vision() {
     model_stem="$(basename "${target_file%.gguf}")"
 
     if [[ "$sub" == "disable" || "$sub" == "off" ]]; then
-        local cur_mm
+        local cur_mm deleted_mm="0"
         cur_mm="$(get_models_ini_key "$model_stem" "mmproj")"
+        [[ -z "$cur_mm" ]] && cur_mm="$(get_models_ini_meta_comment "$model_stem" "mmproj")"
         remove_models_ini_key "$model_stem" "mmproj" || true
         log_success "Disabled vision for [${model_stem}] in $MODELS_INI_FILE."
         if [[ -n "$cur_mm" ]] && [[ -f "$cur_mm" ]]; then
@@ -6442,14 +6696,48 @@ cmd_vision() {
                 mm_sz_s="$(format_bytes "$(file_size_bytes "$abs_mm")")"
                 if confirm_action "Also delete projector file '${abs_mm}' (${mm_sz_s}) to free space?"; then
                     rm -f "$abs_mm" "${abs_mm}.part"
+                    remove_models_ini_meta_comment "$model_stem" "mmproj" || true
+                    deleted_mm="1"
                     log_success "Removed projector: $abs_mm"
                 fi
             fi
+            if [[ "$deleted_mm" != "1" ]]; then
+                set_models_ini_meta_comment "$model_stem" "mmproj" "$cur_mm"
+                log_info "Projector kept on disk; re-enable anytime with 'vision enable ${model_stem}' or 'load ${model_stem} --mmproj'."
+            fi
+        else
+            remove_models_ini_meta_comment "$model_stem" "mmproj" || true
         fi
         if is_router_running; then
             reload_router_models || true
         fi
         return 0
+    fi
+
+    # Fast path: re-enable an already-downloaded projector without hitting Hugging Face
+    if [[ -z "$SUB_MMPROJ_FILE" ]] && [[ -z "$SUB_REPO" ]]; then
+        local cached_info=""
+        cached_info="$(resolve_available_mmproj_for_model "$model_stem" || true)"
+        if [[ -n "$cached_info" ]]; then
+            local cached_state="${cached_info%%$'\t'*}"
+            local cached_path="${cached_info#*$'\t'}"
+            if [[ "$cached_state" == "active" ]]; then
+                log_success "Vision is already enabled for [${model_stem}] -> $(pretty_path "$cached_path")"
+                return 0
+            fi
+            set_models_ini_key "$model_stem" "mmproj" "$cached_path"
+            remove_models_ini_meta_comment "$model_stem" "mmproj" || true
+            log_success "Re-enabled vision for [${model_stem}] using cached projector: $(pretty_path "$cached_path")"
+            if is_router_running; then
+                if [[ "$ENVFILE_PRESET_ACTIVE" == "1" ]]; then
+                    reload_router_models || true
+                    log_info "Reload the model in Llama Chat (or run: llm-server load ${model_stem}) to activate image uploads."
+                else
+                    log_warn "Running router was started without --models-preset. Run './${SCRIPT_NAME} restart' to activate vision."
+                fi
+            fi
+            return 0
+        fi
     fi
 
     # Enable vision: download mmproj into $MMPROJ_DIR and link in models.ini
@@ -6494,6 +6782,7 @@ cmd_vision() {
     local mm_dest="${MMPROJ_DIR}/${model_stem}-mmproj.gguf"
     download_hf_file_to "$repo" "$mm_remote" "$mm_dest" "vision projector" || exit 1
     set_models_ini_key "$model_stem" "mmproj" "$mm_dest"
+    remove_models_ini_meta_comment "$model_stem" "mmproj" || true
     log_success "Enabled vision for [${model_stem}] -> $mm_dest"
 
     if is_router_running; then

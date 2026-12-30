@@ -58,7 +58,7 @@ llm-server test-tools
 | `setup [--backend auto\|vulkan\|opencl\|cpu]` | Configures `$LLAMA_WORKDIR`, backend, and optional `HF_TOKEN`; installs Termux packages (`llama-cpp`, `curl`, `jq`, plus `llama-cpp-backend-vulkan`, `vulkan-loader-android`, `llama-cpp-backend-opencl`, and `opencl-vendor-driver` for `auto`); probes Vulkan → OpenCL GPU visibility. |
 | `pull \| download [--repo <repo>] [--mmproj \| --no-mmproj]` | Zero-Python resumable Hugging Face GGUF downloader via `curl` + `jq` (`--file <exact.gguf>` or `--quant <quant>`, defaults to `Q4_0`). Detects vision projectors (`mmproj-*.gguf`), prompts interactively (or downloads automatically with `--mmproj`), links them in `config/models.ini`, and reloads the live router. |
 | `models \| list` | Shows Model ID, live status (`loaded`, `loading`, `unloaded`, `stopped`), and disk size. |
-| `load \| use \| switch [<id>] [--profile <name>]` | Pre-loads/switches a model via `POST /models/load`. Optionally applies a built-in/custom profile to `[<id>]` in `models.ini` and reloads cleanly. |
+| `load \| use \| switch [<id>] [--profile <name>] [--mmproj \| --no-mmproj]` | Pre-loads/switches a model via `POST /models/load`. Optionally applies a built-in/custom profile to `[<id>]` in `models.ini`, and—when a local vision projector exists—prompts (or uses `--mmproj` / `--no-mmproj`) to load with vision or text-only, reloading cleanly. |
 | `unload [<id> \| --all]` | Unloads one model or all loaded models via `POST /models/unload` to free RAM immediately. |
 | `remove \| rm [<id>] [-y\|--yes]` | Shows an interactive picker if `<id>` is omitted (including partial `*.part` downloads). Unloads if loaded, confirms deletion, deletes the `.gguf` (plus matching `.part`, linked `mmproj` projector, and stale `[<id>]` section in `config/models.ini`), reloads router, and refreshes Pi snippet. Also available as wizard option `14`. |
 | `rescan` | Calls `GET /models?reload=1` and regenerates `pi-models-snippet.json`. |
@@ -103,7 +103,7 @@ llm-server test-tools
 | `--no-ui, --no-webui` / `--ui, --webui` | `LLAMA_NO_UI` | `0` | Disable (`1`) or explicitly enable (`0`) the built-in Llama Chat browser UI |
 | `--foreground` | `LLAMA_FOREGROUND` | `0` | Attach router to terminal |
 | `--hf-token-file <path>` | `HF_TOKEN` / `HF_ENDPOINT` | `$LLAMA_WORKDIR/config/hf_token` | Hugging Face auth and endpoint override |
-| `--mmproj` / `--no-mmproj` | — | *(prompt)* | Auto-download (`--mmproj`) or skip (`--no-mmproj`) a repo's vision projector during `pull` |
+| `--mmproj` / `--no-mmproj` | — | *(prompt)* | Auto-download (`--mmproj`) or skip (`--no-mmproj`) a repo's projector during `pull`, or force vision ON / text-only OFF during `load` |
 | `--mmproj-file <name>` | — | *(auto: F16 > BF16)* | Choose a specific `mmproj-*.gguf` file during `pull` or `vision enable` |
 | `-y, --yes` | — | `0` | Skip interactive prompts |
 | — | `LLAMA_WORKDIR` | `$HOME/llama-local` | Isolated root directory |
@@ -160,8 +160,10 @@ bash bootstrap.sh chat       # or: llm-server chat  (aliases: ui, open)
 
 In `llama.cpp`, vision-capable models (such as **Qwen3.5** and **Gemma 4**) ship their vision encoder as a **separate projector file** (`mmproj-*.gguf`). Without it, Llama Chat reports that the model does not support images.
 
+### Quick Commands
+
 ```bash
-# Check vision status for all downloaded models
+# Check vision status for all downloaded models (ON / OFF (projector cached) / OFF)
 llm-server vision
 
 # Download & link the F16 projector for an existing model (e.g. Qwen3.5 or Gemma 4)
@@ -170,15 +172,42 @@ llm-server vision enable Qwen3.5-4B-Q4_0 --repo unsloth/Qwen3.5-4B-GGUF
 # Or pull a new model with vision enabled in one step
 llm-server pull --repo unsloth/Qwen3.5-4B-GGUF --quant Q4_0 --mmproj
 
-# Disable vision (and optionally delete the projector file to free disk/RAM)
+# Toggle vision per load (zero re-downloading!)
+llm-server load Qwen3.5-4B-Q4_0 --no-mmproj   # text-only (saves projector RAM)
+llm-server load Qwen3.5-4B-Q4_0 --mmproj      # with vision / image upload
+
+# Disable vision (keep projector cached for later, or confirm deletion to free disk)
 llm-server vision disable Qwen3.5-4B-Q4_0
 ```
 
+### Controlling Vision Per Load (RAM Saving)
+
+Whenever a model has a projector on disk (either active as `mmproj = ...` or cached via `# @mmproj: ...` / `$LLAMA_WORKDIR/mmproj/<model-id>-mmproj.gguf`), **`load`** (including wizard option `4`) gives you direct control:
+
+- **Interactive prompt:** After choosing the model profile, `load` asks:
+  - `Load vision projector (641.27 MiB) for 'Qwen3.5-4B-Q4_0'? [Y/n]:` when vision is currently **ON**.
+  - `Load vision projector (641.27 MiB) for 'Qwen3.5-4B-Q4_0'? [y/N]:` when vision is currently **OFF (cached)**.
+- **CLI flags:** Pass `--no-mmproj` to force a text-only load or `--mmproj` to force vision on without interactive prompts.
+- **No re-downloading:** Turning vision off moves the path from `mmproj = <path>` to a `# @mmproj: <path>` comment inside `[<model-id>]` in `config/models.ini`. Turning it back on restores `mmproj = <path>` instantly (including custom paths outside `$LLAMA_WORKDIR/mmproj/`).
+- **Clean reload:** When the mode changes, `llama-termux.sh` unloads the model if currently active, runs `GET /models?reload=1` (or prompts to restart if the router wasn't started with `--models-preset`), and then loads the model in the requested mode.
+
+### Vision Mode Comparison
+
+| Action | Vision in Llama Chat | Projector on Disk | Extra RAM Used | Re-download Later? |
+| :--- | :--- | :--- | :--- | :--- |
+| `llm-server load <id> --mmproj` *(or answer `y`)* | Enabled | Kept | Yes (`~641 MiB` Qwen3.5 / `~940 MiB` Gemma 4) | No |
+| `llm-server load <id> --no-mmproj` *(or answer `n`)* | Disabled | Kept (`# @mmproj:`) | **No** (text-only) | **No** |
+| `llm-server vision disable <id>` *(keep file)* | Disabled | Kept (`# @mmproj:`) | **No** (text-only) | **No** |
+| `llm-server vision disable <id>` *(delete file)* | Disabled | Deleted | **No** | Yes |
+
+### Storage, Profiles, and Tuning Notes
+
 - **Isolated storage:** Projectors live in `$LLAMA_WORKDIR/mmproj/<model-id>-mmproj.gguf` (never inside `models/`), so router mode won't list them as standalone chat models.
-- **Profile-safe linking:** `mmproj = <path>` is written under `[<model-id>]` in `config/models.ini`, and `llama-termux.sh` preserves it whenever you apply or switch profiles.
-- **Projector precision:** Defaults to `mmproj-F16.gguf` (preferred over `BF16` and much smaller than `F32`). Override with `--mmproj-file <name>` if needed.
-- **Mobile RAM note:** The projector loads alongside the model weights (e.g., `Qwen3.5-4B-Q4_0` `~2.5 GiB` + `mmproj-F16.gguf` `~641 MiB` ≈ `3.1 GiB` before KV cache; `gemma-4-E2B-it-Q4_0` `~2.9 GiB` + `mmproj-F16.gguf` `~940 MiB` ≈ `3.8 GiB`). Keep `--models-max 1` and use `llm-server vision disable <id>` on low-RAM phones if needed.
-- **Router restart note:** Once linked, reload or restart the router (`llm-server restart` if `models.ini` wasn't active yet) and reopen `pocketcode chat` — Llama Chat will automatically enable image uploads.
+- **Profile-safe linking:** Both active `mmproj = ...` and cached `# @mmproj: ...` metadata (plus optional `mmproj-offload`, `image-min-tokens`, and `image-max-tokens` keys) are preserved whenever you apply or switch profiles.
+- **Projector precision:** Defaults to `mmproj-F16.gguf` (preferred over `BF16` via token-bounded matching, and much smaller than `F32`). Override with `--mmproj-file <name>` if needed.
+- **Image token tuning:** `llama.cpp` caps dynamic image resolution by default (e.g., `2116` max tokens on Qwen3.5). You can add `image-min-tokens = 1024` or adjust `image-max-tokens` under `[<model-id>]` in `config/models.ini` for grounding/OCR tasks at the cost of extra memory; PocketCode preserves those keys across profile updates.
+- **Mobile RAM note:** The projector loads alongside model weights (`Qwen3.5-4B-Q4_0` `~2.5 GiB` + `mmproj-F16.gguf` `~641 MiB` ≈ `3.1 GiB` before KV cache; `gemma-4-E2B-it-Q4_0` `~2.9 GiB` + `mmproj-F16.gguf` `~940 MiB` ≈ `3.8 GiB`). Keep `--models-max 1` and pass `--no-mmproj` when you only need text/coding.
+- **Cleanup on remove:** `llm-server remove <id>` also offers to delete any active or cached projector linked to that model.
 
 ---
 

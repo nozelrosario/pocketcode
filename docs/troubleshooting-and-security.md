@@ -43,7 +43,7 @@ On Adreno 829 (`SM8845`), Vulkan integer dot product shaders can corrupt model o
 ```bash
 llm-server vision enable Qwen3.5-4B-Q4_0 --repo unsloth/Qwen3.5-4B-GGUF
 ```
-Or pass `--mmproj` when running `llm-server pull`. See [Vision and Multimodal Models](local-llm.md#vision-and-multimodal-models-mmproj) for RAM guidance and projector details.
+Or pass `--mmproj` when running `llm-server pull`. To save RAM on text-only sessions without deleting the projector, run `llm-server load <model-id> --no-mmproj` (or answer `n` when prompted during `load`). See [Vision and Multimodal Models](local-llm.md#vision-and-multimodal-models-mmproj) for full details and RAM guidance.
 
 ### Vulkan package conflict
 Do **not** install `vulkan-loader-generic` or `mesa-vulkan-icd-freedreno` alongside `vulkan-loader-android`.
