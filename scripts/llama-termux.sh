@@ -3772,6 +3772,66 @@ remove_models_ini_section() {
     return 1
 }
 
+apply_models_ini_star_runtime_overrides() {
+    [[ -f "$MODELS_INI_FILE" && -s "$MODELS_INI_FILE" ]] || return 0
+
+    local key val
+    while IFS=$'\t' read -r key val; do
+        [[ -n "$key" ]] || continue
+        case "$key" in
+            backend)
+                if [[ -z "${CLI_BACKEND:-$ENV_BACKEND}" ]] && validate_backend_value "$val"; then
+                    REQUESTED_BACKEND="$val"
+                fi
+                ;;
+            gpu-layers)
+                if [[ -z "${CLI_GPU_LAYERS:-$ENV_GPU_LAYERS}" ]]; then
+                    if [[ "$val" == "auto" ]]; then
+                        GPU_LAYERS=""
+                    elif validate_gpu_layers "$val"; then
+                        GPU_LAYERS="$val"
+                    fi
+                fi
+                ;;
+            vk-disable-coopmat)
+                if [[ -z "${CLI_VK_DISABLE_COOPMAT:-$ENV_VK_DISABLE_COOPMAT}" ]]; then
+                    VK_DISABLE_COOPMAT="$(normalize_bool "$val")"
+                fi
+                ;;
+            vk-disable-int-dot)
+                if [[ -z "${CLI_VK_DISABLE_INT_DOT:-$ENV_VK_DISABLE_INT_DOT}" ]]; then
+                    VK_DISABLE_INT_DOT="$(normalize_bool "$val")"
+                fi
+                ;;
+            vk-disable-f16)
+                if [[ -z "${CLI_VK_DISABLE_F16:-$ENV_VK_DISABLE_F16}" ]]; then
+                    VK_DISABLE_F16="$(normalize_bool "$val")"
+                fi
+                ;;
+        esac
+    done < <(awk '
+        BEGIN { in_sec=0 }
+        {
+            line=$0;
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line);
+            if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
+                in_sec = (line == "[*]");
+                next;
+            }
+            if (in_sec && line ~ /^#[[:space:]]*@(backend|gpu-layers|vk-disable-coopmat|vk-disable-int-dot|vk-disable-f16):[[:space:]]*/) {
+                sub(/^#[[:space:]]*@/, "", line);
+                idx = index(line, ":");
+                k = substr(line, 1, idx - 1);
+                v = substr(line, idx + 1);
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v);
+                if (v != "") print k "\t" v;
+            }
+        }
+    ' "$MODELS_INI_FILE" 2>/dev/null || true)
+
+    validate_runtime_options
+}
+
 apply_profile_runtime_overrides() {
     local profile_name="$1"
     load_profile_into_map "$profile_name" || return 1
@@ -4155,11 +4215,11 @@ composer_edit_group() {
                 "gpu_layers" "auto (99 on GPU / 0 on CPU), all, 0, or integer (e.g. 16)." "2/5"
             [[ "$COMPOSER_DONE" == "1" || "$COMPOSER_SKIP_GROUP" == "1" ]] && return 0
             composer_prompt_field "vk-disable-int-dot" "Disable Vulkan Int-Dot" \
-                "Sets GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1 (helps Adreno 829 stability)." \
-                "bool" "false (default) or true (try if DeviceLost)." "3/5"
+                "Sets GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1 (fixes Adreno 829 gibberish)." \
+                "bool" "false (default) or true (try if DeviceLost or garbled output)." "3/5"
             [[ "$COMPOSER_DONE" == "1" || "$COMPOSER_SKIP_GROUP" == "1" ]] && return 0
             composer_prompt_field "vk-disable-f16" "Disable Vulkan FP16" \
-                "Sets GGML_VK_DISABLE_F16=1 (helps Qwen3.5 on Adreno 829; test per model)." \
+                "Sets GGML_VK_DISABLE_F16=1 (optional SPIR-V workaround; test per model)." \
                 "bool" "false (default) or true." "4/5"
             [[ "$COMPOSER_DONE" == "1" || "$COMPOSER_SKIP_GROUP" == "1" ]] && return 0
             composer_prompt_field "vk-disable-coopmat" "Disable Vulkan Coopmat" \
@@ -5798,6 +5858,9 @@ cmd_up() {
     if [[ -n "$PROFILE" ]]; then
         apply_profile_to_target "$PROFILE" "*"
         ensure_runtime_prereqs
+    else
+        apply_models_ini_star_runtime_overrides
+        ensure_runtime_prereqs
     fi
 
     start_router
@@ -5810,6 +5873,8 @@ cmd_start() {
     resolve_effective_config server
     if [[ -n "$PROFILE" ]]; then
         apply_profile_runtime_overrides "$PROFILE"
+    else
+        apply_models_ini_star_runtime_overrides
     fi
     ensure_runtime_prereqs
     if [[ -n "$PROFILE" ]]; then
@@ -5834,6 +5899,8 @@ cmd_restart() {
     resolve_effective_config client
     if [[ -n "$PROFILE" ]]; then
         apply_profile_runtime_overrides "$PROFILE"
+    else
+        apply_models_ini_star_runtime_overrides
     fi
     stop_router 1
     ensure_runtime_prereqs
@@ -6594,22 +6661,43 @@ run_bench_smoke_check() {
         body="${resp%$'\n'*}"
 
         if [[ "$http_code" == "200" ]] && jq -e '.choices[0].message' >/dev/null 2>&1 <<<"$body"; then
-            local tc_cnt content_txt reason_txt
+            local tc_cnt tc_ok
             tc_cnt="$(jq -r '.choices[0].message.tool_calls // [] | length' <<<"$body" 2>/dev/null || echo 0)"
-            content_txt="$(jq -r '.choices[0].message.content // ""' <<<"$body" 2>/dev/null || true)"
-            reason_txt="$(jq -r '.choices[0].message.reasoning_content // ""' <<<"$body" 2>/dev/null || true)"
-            if (( tc_cnt > 0 )); then
+            tc_ok="$(jq -r '
+                (.choices[0].message.tool_calls // [])
+                | any(.function.name == "get_weather" and ((.function.arguments // "") | ascii_downcase | contains("tokyo")))
+            ' <<<"$body" 2>/dev/null || echo "false")"
+            if [[ "$tc_ok" == "true" ]]; then
                 result="PASS"
                 reason="tool_calls=${tc_cnt}"
-            elif [[ -n "${content_txt// /}" ]] && ! LC_ALL=C grep -q $'[\x01-\x08\x0b\x0c\x0e-\x1f]' <<<"$content_txt"; then
-                result="PASS"
-                reason="text_ok"
-            elif [[ -n "${reason_txt// /}" ]] && ! LC_ALL=C grep -q $'[\x01-\x08\x0b\x0c\x0e-\x1f]' <<<"$reason_txt"; then
-                result="PASS"
-                reason="reasoning_ok"
             else
-                result="FAIL"
-                reason="empty_or_garbled"
+                # Fallback coherence check: reject gibberish (e.g. Vulkan int-dot corruption)
+                local sanity_payload sanity_resp sanity_code sanity_body sanity_txt
+                sanity_payload="$(jq -nc '{
+                    model: "bench-smoke",
+                    messages: [
+                        {role: "user", content: "What is the capital of France? Reply with one word."}
+                    ],
+                    max_tokens: 64,
+                    temperature: 0
+                }')"
+                sanity_resp="$(curl -sS --max-time 60 -H "Content-Type: application/json" -d "$sanity_payload" \
+                    -w $'\n%{http_code}' "http://127.0.0.1:${smoke_port}/v1/chat/completions" 2>/dev/null || true)"
+                sanity_code="${sanity_resp##*$'\n'}"
+                sanity_body="${sanity_resp%$'\n'*}"
+                if [[ "$sanity_code" == "200" ]] && jq -e '.choices[0].message' >/dev/null 2>&1 <<<"$sanity_body"; then
+                    sanity_txt="$(jq -r '((.choices[0].message.content // "") + " " + (.choices[0].message.reasoning_content // ""))' <<<"$sanity_body" 2>/dev/null || true)"
+                    if [[ "${sanity_txt,,}" == *"paris"* ]] && ! LC_ALL=C grep -q $'[\x01-\x08\x0b\x0c\x0e-\x1f]' <<<"$sanity_txt"; then
+                        result="PASS"
+                        reason="coherence_ok"
+                    else
+                        result="FAIL"
+                        reason="garbled_or_incoherent"
+                    fi
+                else
+                    result="FAIL"
+                    reason="sanity_http_${sanity_code:-err}"
+                fi
             fi
         else
             result="FAIL"

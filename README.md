@@ -109,9 +109,9 @@ Every script stays **standalone**—you can run `bash scripts/llama-termux.sh up
 
 ## Reference Device (Local LLM)
 
-Local LLM Vulkan benchmarks have been verified on one reference device so far (**Android 17 / SM8845 / Adreno (TM) 829**, Vulkan `1.4.295`, 15.35 GiB visible)—yielding **+15% to +20% decode speedups** over CPU with `--ubatch-size 128` on 2B–4B `Q4_0` models.
+Verified on one reference device so far (**Android 17 / SM8845 / Adreno (TM) 829**, Vulkan `1.4.295`, 15.35 GiB visible): **CPU with `q8_0` KV cache** delivered the fastest coherent output (`21.5 t/s` decode on `gemma-4-E2B-it-Q4_0`, `13.3 t/s` on `Qwen3.5-4B-Q4_0`), while Adreno Vulkan requires `--vk-disable-int-dot` (`GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1`) to avoid corrupted tokens.
 
-See full numbers and flags in [docs/local-llm.md](docs/local-llm.md#reference-device-benchmarks), and please open a [Device Benchmark report](.github/ISSUE_TEMPLATE/device_benchmark.md) if you test PocketCode on your phone!
+See full numbers, flags, and driver notes in [docs/local-llm.md](docs/local-llm.md#reference-device-benchmarks), and please open a [Device Benchmark report](.github/ISSUE_TEMPLATE/device_benchmark.md) if you test PocketCode on your phone!
 
 ---
 

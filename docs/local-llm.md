@@ -118,15 +118,17 @@ Run `llm-server profile create` (or wizard option `11`) to build reusable profil
 
 ## Reference Device Benchmarks
 
-Measured on a real unrooted Android device using `llm-server bench` (`p=128 n=32`, warmed up). **Help grow this table!** Run `llm-server bench` on your phone and submit a [Device Benchmark report](../.github/ISSUE_TEMPLATE/device_benchmark.md) or PR.
+Measured on a real unrooted Android device using `llm-server bench --mode deep` (`p=256 n=64`, `r=2`, `t=4`) and verified for coherent text output. **Help grow this table!** Run `llm-server bench` on your phone and submit a [Device Benchmark report](../.github/ISSUE_TEMPLATE/device_benchmark.md) or PR.
 
-| Device / SoC | GPU / Driver | Android | Model | CPU (`pp` / `tg`) | Best Vulkan (`pp` / `tg`) | Winning Flags & Notes |
+| Device / SoC | GPU / Driver | Android | Model | CPU `q8_0` (`pp` / `tg`) | Coherent Vulkan (`pp` / `tg`) | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| SM8845 | Adreno (TM) 829 (Vulkan `1.4.295`, 15.35 GiB visible) | Android 17 | `Qwen3.5-4B-Q4_0` | `26.2` / `10.4` t/s | `24.5` / `12.5` t/s *(+20% decode)* | `--vk-disable-f16 -ub 128 -fa off` |
-| SM8845 | Adreno (TM) 829 (Vulkan `1.4.295`, 15.35 GiB visible) | Android 17 | `gemma-4-E2B-it-Q4_0` | `70.5` / `14.7` t/s | `59.9` / `16.5` t/s *(or default `ub=128`: `50.9` / `16.9`, +15% decode)* | `--vk-disable-int-dot -ub 128 -fa on` *(avoid `--vk-disable-f16` on Gemma 4 on this driver)* |
+| SM8845 | Adreno (TM) 829 (Vulkan `1.4.295`, 15.35 GiB visible) | Android 17 | `Qwen3.5-4B-Q4_0` | **`25.3` / `13.3` t/s** *(BAL/COD/CHT winner)* | `11.7` / `12.5` t/s (`--vk-disable-int-dot -ub 128 -fa off`) | Vulkan default and `--vk-disable-f16` alone produced gibberish (`átosi!`, `<think>` loops); `--vk-disable-int-dot` fixed output |
+| SM8845 | Adreno (TM) 829 (Vulkan `1.4.295`, 15.35 GiB visible) | Android 17 | `gemma-4-E2B-it-Q4_0` | **`73.7` / `21.5` t/s** *(fastest decode + tool calls)* | `67.2` / `17.2` t/s (`--vk-disable-int-dot -ub 128 -fa off`) | Vulkan default and `--vk-disable-f16` alone produced gibberish (`ya $\pi$`, `101010...`); `--vk-disable-int-dot` fixed output |
 
 ### Android / Adreno Driver Notes
 
+- **Vulkan integer dot product corruption:** On Adreno 829 (`SM8845`), default Vulkan and `--vk-disable-f16` alone can return corrupted tokens (repeated `<think>`, `101010...`, random symbols). Always pass **`--vk-disable-int-dot`** (`GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1`) on Vulkan—or use **`--backend cpu`** with `q8_0` KV cache (`-fa on -ctk q8_0 -ctv q8_0`), which was both faster and 100% coherent on this reference device.
+- **Persistent GPU flags:** `llama-termux.sh` now reloads `# @backend`, `# @gpu-layers`, and `# @vk-disable-*` metadata from `config/models.ini` `[*]` on plain `start`, `restart`, and `up` (CLI/ENV/`--profile` flags still take precedence).
 - **Vulkan (`vulkan-loader-android` + `llama-cpp-backend-vulkan`)** uses `/system/lib64/libvulkan.so` and Android's `sphal` linker namespace—no root needed, no `/vendor/lib64/*.so` copying.
 - **Watchdog resets (`ErrorDeviceLost`):** Default `ubatch-size=512` can trip Adreno's `kgsl` watchdog on long submits. Prefer `--ubatch-size 128 --batch-size 256` (applied automatically by `bench`).
 - **OpenCL (`opencl-vendor-driver`)** may print `ggml_opencl: platform IDs not available.` on Android 17 because Bionic blocks `dlopen` of `/vendor/lib64/libOpenCL_adreno.so` from the default namespace.
